@@ -778,3 +778,4 @@
 "MTE hardware: socket carrier required (ANE fallback refused) — see log" = "MTE hardware: socket carrier required (ANE fallback refused) — see log";
 "MTE hardware: ANE-direct fallback active (socket carrier unavailable; sealed templates verified)." = "MTE hardware: ANE-direct fallback active (socket carrier unavailable; sealed templates verified).";
 "Profile/template invariant validation failed — see log" = "Profile/template invariant validation failed — see log";
+"Terminus profile block missing or invalid — see log" = "Terminus profile block missing or invalid — see log";

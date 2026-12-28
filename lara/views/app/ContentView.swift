@@ -14,7 +14,6 @@ struct ContentView: View {
     @AppStorage("logsdisplaymode") private var selectedlogsdisplaymode: logsdisplaymode = .toolbar
     
     @State private var showSettings: Bool = false
-    @State private var dlingkcache: Bool = false
     @State private var fetchingProfile: Bool = false
     
     init() {
@@ -149,130 +148,96 @@ struct ContentView: View {
                     .font(.caption2)
                     .foregroundColor(.orange)
             }
-            if !mgr.hasOffsets {
-                Button {
-                    guard !dlingkcache else { return }
-                    dlingkcache = true
 
-                    DispatchQueue.global(qos: .userInitiated).async {
-                        let fetched = fetchkcache()
-
-                        if fetched {
-                            let dlkc = dlkcache()
-                            DispatchQueue.main.async {
-                                mgr.hasOffsets = dlkc
-                                dlingkcache = false
-                            }
-                            return
-                        }
-
-                        DispatchQueue.main.async {
-                            mgr.hasOffsets = false
-                            dlingkcache = false
-                        }
-                    }
-                } label: {
-                    if dlingkcache {
+            if selectedmethod == .hybrid {
+                LabeledContent(content: {
+                    if mgr.vfsready && mgr.sbxready {
+                        Image(systemName: "checkmark.circle")
+                    } else if mgr.vfsrunning || mgr.sbxrunning {
                         HStack {
-                            Text("Fetching Kernelcache...")
-                            Spacer()
+                            Text("Running...")
                             ProgressView()
                         }
-                    } else {
-                        Text("Fetch Kernelcache")
+                    } else if (mgr.vfsattempted && mgr.vfsfailed) || (mgr.sbxattempted && mgr.sbxfailed) {
+                        Image(systemName: "xmark.circle")
                     }
-                }
-                .disabled(dlingkcache || !mgr.dsready)
-            } else {
-                if selectedmethod == .hybrid {
-                    LabeledContent(content: {
-                        if mgr.vfsready && mgr.sbxready {
-                            Image(systemName: "checkmark.circle")
-                        } else if mgr.vfsrunning || mgr.sbxrunning {
-                            HStack {
-                                Text("Running...")
-                                ProgressView()
-                            }
-                        } else if (mgr.vfsattempted && mgr.vfsfailed) || (mgr.sbxattempted && mgr.sbxfailed) {
-                            Image(systemName: "xmark.circle")
-                        }
-                    }) {
-                        Button("Initialize System", action: {
-                            mgr.vfsinit { _ in
-                                mgr.sbxescape()
-                            }
-                        })
-                        .disabled(!mgr.hasOffsets || !mgr.dsready || mgr.vfsrunning || mgr.sbxrunning || (mgr.vfsready && mgr.sbxready))
-                    }
-                    // VFS-only path for A19 MTE devices / Font Overwrite:
-                    // separate row so the two buttons never render as one
-                    // combined "Initialize System Font Overwrite" label.
-                    LabeledContent(content: {
-                        if mgr.vfsready {
-                            Image(systemName: "checkmark.circle")
-                        } else if mgr.vfsrunning {
-                            HStack {
-                                Text("Running...")
-                                ProgressView()
-                            }
-                        } else if mgr.vfsattempted && mgr.vfsfailed {
-                            Image(systemName: "xmark.circle")
-                        }
-                    }) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Button(L("Font Overwrite")) {
-                                mgr.vfsinit()
-                            }
-                            .disabled(!mgr.hasOffsets || !mgr.dsready || mgr.vfsrunning || mgr.sbxrunning || mgr.vfsready)
-                            Text(L("VFS only (skips sandbox escape)"))
-                                .font(.caption2)
-                                .foregroundColor(.secondary)
-                        }
-                    }
-                }
-                
-                // initalize vfs
-                if selectedmethod == .vfs {
-                    LabeledContent(content: {
-                        if mgr.vfsready {
-                            Image(systemName: "checkmark.circle")
-                        } else if mgr.vfsrunning {
-                            HStack {
-                                Text("\(Int(mgr.dsprogress * 100))%")
-                                ProgressView()
-                            }
-                        } else if mgr.vfsattempted && mgr.vfsfailed {
-                            Image(systemName: "xmark.circle")
-                        }
-                    }) {
-                        Button("Initialize VFS", action: {
-                            mgr.vfsinit()
-                        })
-                        .disabled(!mgr.dsready || mgr.vfsready || mgr.vfsrunning || isdebugged())
-                    }
-                }
-                
-                // escape sandbox
-                if selectedmethod == .sbx {
-                    LabeledContent(content: {
-                        if mgr.sbxready {
-                            Image(systemName: "checkmark.circle")
-                        } else if mgr.sbxrunning {
-                            HStack {
-                                Text("Running...")
-                                ProgressView()
-                            }
-                        } else if mgr.sbxattempted && mgr.sbxfailed {
-                            Image(systemName: "xmark.circle")
-                        }
-                    }) {
-                        Button("Escape Sandbox", action: {
+                }) {
+                    Button("Initialize System", action: {
+                        mgr.vfsinit { _ in
                             mgr.sbxescape()
-                        })
-                        .disabled(!mgr.dsready || mgr.sbxready || mgr.sbxrunning || isdebugged())
+                        }
+                    })
+                    .disabled(!mgr.hasOffsets || !mgr.dsready || mgr.vfsrunning || mgr.sbxrunning || (mgr.vfsready && mgr.sbxready))
+                }
+                // VFS-only path for A19 MTE devices / Font Overwrite:
+                // separate row so the two buttons never render as one
+                // combined "Initialize System Font Overwrite" label.
+                LabeledContent(content: {
+                    if mgr.vfsready {
+                        Image(systemName: "checkmark.circle")
+                    } else if mgr.vfsrunning {
+                        HStack {
+                            Text("Running...")
+                            ProgressView()
+                        }
+                    } else if mgr.vfsattempted && mgr.vfsfailed {
+                        Image(systemName: "xmark.circle")
+                    }
+                }) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Button(L("Font Overwrite")) {
+                            mgr.vfsinit()
+                        }
+                        .disabled(!mgr.hasOffsets || !mgr.dsready || mgr.vfsrunning || mgr.sbxrunning || mgr.vfsready)
+                        Text(L("VFS only (skips sandbox escape)"))
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
                     }
                 }
             }
+            
+            // initalize vfs
+            if selectedmethod == .vfs {
+                LabeledContent(content: {
+                    if mgr.vfsready {
+                        Image(systemName: "checkmark.circle")
+                    } else if mgr.vfsrunning {
+                        HStack {
+                            Text("\(Int(mgr.dsprogress * 100))%")
+                            ProgressView()
+                        }
+                    } else if mgr.vfsattempted && mgr.vfsfailed {
+                        Image(systemName: "xmark.circle")
+                    }
+                }) {
+                    Button("Initialize VFS", action: {
+                        mgr.vfsinit()
+                    })
+                    .disabled(!mgr.dsready || mgr.vfsready || mgr.vfsrunning || isdebugged())
+                }
+            }
+            
+            // escape sandbox
+            if selectedmethod == .sbx {
+                LabeledContent(content: {
+                    if mgr.sbxready {
+                        Image(systemName: "checkmark.circle")
+                    } else if mgr.sbxrunning {
+                        HStack {
+                            Text("Running...")
+                            ProgressView()
+                        }
+                    } else if mgr.sbxattempted && mgr.sbxfailed {
+                        Image(systemName: "xmark.circle")
+                    }
+                }) {
+                    Button("Escape Sandbox", action: {
+                        mgr.sbxescape()
+                    })
+                    .disabled(!mgr.dsready || mgr.sbxready || mgr.sbxrunning || isdebugged())
+                }
+            }
+        
         } header: {
             HeaderLabel(text: "Kernel Read Write", icon: "externaldrive")
         } footer: {

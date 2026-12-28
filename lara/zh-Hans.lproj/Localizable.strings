@@ -778,3 +778,4 @@
 "MTE hardware: socket carrier required (ANE fallback refused) — see log" = "MTE 硬件：需要套接字载体（已拒绝 ANE 回退）— 请查看日志";
 "MTE hardware: socket carrier unavailable; ANE fallback active (may be unstable)." = "MTE 硬件：ANE 直连回退已启用（套接字载体不可用；模板校验已通过）。";
 "Profile/template invariant validation failed — see log" = "配置文件/模板不变量校验失败 — 请查看日志";
+"Terminus profile block missing or invalid — see log" = "缺少 Terminus 配置块或配置无效 — 请查看日志";

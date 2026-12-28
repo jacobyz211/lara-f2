@@ -10,6 +10,7 @@ import Foundation
 import Darwin
 import notify
 import UIKit
+import QuartzCore
 import WebKit
 
 private func loadMutablePropertyListDictionary(from url: URL) throws -> NSMutableDictionary {
@@ -66,6 +67,14 @@ final class laramgr: ObservableObject {
     // Not observed by any view; keeping it out of @Published avoids invalidating
     // every mgr observer on each log line. Bounded because LogsView uses lara.log.
     var log: String = ""
+    // Throttled/batched log + progress pipeline (background -> main UI).
+    private let pendingLogLock = NSLock()
+    private var pendingLogLines: [String] = []
+    private var logFlushScheduled = false
+    private var lastProgressUI: Double = 0.0
+    private var lastStatusUI: String = ""
+    private var lastProgressDispatch: CFTimeInterval = 0.0
+    private var rcInitSeq: Int = 0
     @Published var hasOffsets: Bool = false
     @Published var dsrunning: Bool = false
     @Published var dsready: Bool = false
@@ -202,20 +211,29 @@ final class laramgr: ObservableObject {
                 print("(ds) \(message)")
                 fflush(stdout)
             }
-            DispatchQueue.main.async {
-                laramgr.shared.logmsg("(ds) \(message)")
-            }
+            laramgr.shared.enqueueLog("(ds) \(message)")
         }
         ds_set_progress_callback { progress in
+            let now = CACurrentMediaTime()
+            let mgr = laramgr.shared
+            guard progress - mgr.lastProgressUI >= 0.01 || progress >= 0.99 ||
+                  now - mgr.lastProgressDispatch >= 0.10 else { return }
+            mgr.lastProgressUI = progress
+            mgr.lastProgressDispatch = now
             DispatchQueue.main.async {
-                laramgr.shared.dsprogress = progress
+                if abs(mgr.dsprogress - progress) >= 0.005 || progress >= 0.99 {
+                    mgr.dsprogress = progress
+                }
             }
         }
         ds_set_status_callback { statusCStr in
             guard let statusCStr else { return }
-            let status = String(cString: statusCStr)
+            let status = localizedStatus(String(cString: statusCStr))
+            let mgr = laramgr.shared
+            guard status != mgr.lastStatusUI else { return }
+            mgr.lastStatusUI = status
             DispatchQueue.main.async {
-                laramgr.shared.dsstatus = localizedStatus(status)
+                if mgr.dsstatus != status { mgr.dsstatus = status }
             }
         }
         
@@ -320,11 +338,33 @@ final class laramgr: ObservableObject {
         }
     }
 
-    func logmsg(_ message: String) {
-        DispatchQueue.main.async {
-            self.appendLog(message)
-            globallogger.log(message)
+    func enqueueLog(_ message: String) {
+        pendingLogLock.lock()
+        pendingLogLines.append(message)
+        let schedule = !logFlushScheduled
+        if schedule { logFlushScheduled = true }
+        pendingLogLock.unlock()
+        if schedule {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                self?.flushLogs()
+            }
         }
+    }
+
+    private func flushLogs() {
+        pendingLogLock.lock()
+        let lines = pendingLogLines
+        pendingLogLines.removeAll(keepingCapacity: true)
+        logFlushScheduled = false
+        pendingLogLock.unlock()
+        guard !lines.isEmpty else { return }
+        let joined = lines.joined(separator: "\n")
+        self.appendLog(joined)
+        globallogger.logBatch(lines)
+    }
+
+    func logmsg(_ message: String) {
+        enqueueLog(message)
     }
     
     func kread64(address: UInt64) -> UInt64 {
@@ -579,20 +619,14 @@ final class laramgr: ObservableObject {
             cy_clear_external_proc_preserving_theme(preserveTheme)
             proc?.destroy()
             yt?.destroy()
-            // Restore the kernel socket queue and close the carrier fds so an
-            // app-switcher SIGKILL cannot tear down a socket pointing at our
-            // user-page fake mbuf (#94). On MTE hardware the ANE backend is
-            // released after carrier setup, so a closed carrier could not be
-            // recreated on foreground; keep it active there.
-            if ds_mte_carrier_only() != 0 || ds_terminus_runtime_ready() != 0 {
-                // Keep the carrier active across background for Terminus runtime
-                // targets so foreground resume is instant and RemoteCall can be
-                // rebuilt over the existing carrier without a 35s bulk socket
-                // setup. Overlays/RemoteCall are still destroyed above.
-                print("[lifecycle] suspendForBackground: Terminus/MTE runtime active; keeping socket carrier active for fast resume")
-            } else {
-                ds_suspend_carrier()
-            }
+            // Terminus-only safety: always restore the kernel socket queue and
+            // stop the runtime on background. Leaving the Terminus socket carrier
+            // active across background makes an app-switcher SIGKILL tear down a
+            // socket whose receive queue points at our user page (#94 panic).
+            // Foreground resume reinitializes the Terminus runtime over the
+            // cached slide/context via ds_resume_carrier().
+            ds_suspend_carrier()
+            print("[lifecycle] suspendForBackground: carrier suspended (Terminus runtime stopped clean)")
             print("[lifecycle] suspendForBackground cleanup done (carrier suspended)")
             fflush(stdout)
             DispatchQueue.main.async {
@@ -1297,14 +1331,38 @@ final class laramgr: ObservableObject {
         
         rcrunning = true
         rcLastError = nil
+        rcInitSeq += 1
+        let initSeq = rcInitSeq
         let generation = lifecycleGeneration
         let rcInitStart = CFAbsoluteTimeGetCurrent()
         logmsg("initializing remote call on \(process)...")
+        // Watchdog: UI must never stay "Running..." forever if a target/MTE
+        // wait stalls in RemoteCall init.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20.0) { [weak self] in
+            guard let self else { return }
+            guard self.rcrunning && self.rcInitSeq == initSeq && !self.rcready else { return }
+            self.rcInitSeq += 1
+            self.rcrunning = false
+            self.rcLastError = "RemoteCall init timed out after 20s"
+            self.logmsg("remote call init timed out after 20s on \(process) (generation \(generation))")
+            completion?(false)
+        }
         
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let proc = RemoteCall(process: process, useMigFilterBypass: migbypass)
             DispatchQueue.main.async {
                 guard let self = self else { return }
+                if self.rcInitSeq != initSeq {
+                    self.logmsg("remote call init finished after timeout/supersede; discarding")
+                    if let proc {
+                        self.cleanupQueue.async {
+                            let preserveTheme = !proc.isBroken && proc.isTargetAlive
+                            cy_clear_external_proc_if_matches(proc, preserveTheme)
+                            proc.destroy()
+                        }
+                    }
+                    return
+                }
                 if self.lifecycleGeneration != generation || self.lifecycleTeardownInFlight ||
                    self.backgroundSuspendInFlight || self.appInBackground {
                     self.logmsg("remote call init finished after lifecycle change; discarding")
