@@ -69,40 +69,40 @@ jobs:
           name: release-ipa
           path: build/
 
-      - name: get last 12h commits
+      - name: read app version
+        id: app_version
         run: |
-          COMMITS=$(git log --since="12 hours ago" --pretty=format:"- %h %s (%an)")
-          if [ -z "$COMMITS" ]; then
-            COMMITS="no commits in the last 12 hours"
-          fi
+          set -euo pipefail
+          VERSION="$(grep -m1 'MARKETING_VERSION = ' lara.xcodeproj/project.pbxproj | sed -E 's/.*= ([^;]+);/\1/' | tr -d '\r')"
+          BUILD="$(grep -m1 'CURRENT_PROJECT_VERSION = ' lara.xcodeproj/project.pbxproj | sed -E 's/.*= ([^;]+);/\1/' | tr -d '\r')"
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+          echo "Version $VERSION ($BUILD)"
 
-          echo "COMMITS<<EOF" >> $GITHUB_ENV
-          echo "$COMMITS" >> $GITHUB_ENV
-          echo "EOF" >> $GITHUB_ENV
-
-      - name: write release notes
-        run: |
-          cat <<EOF > release_notes.txt
-          lara nightly build
-          
-          Last 12 hours commits:
-          
-          ${COMMITS}
-          EOF
-
-      - name: update nightly release
+      - name: prepare release
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.app_version.outputs.version }}
+          BUILD: ${{ steps.app_version.outputs.build }}
         run: |
-          gh release view nightly >/dev/null 2>&1 || \
-          gh release create nightly \
-            --title "Nightly" \
-            --notes "initial nightly" \
-            --prerelease
-      
-          gh release edit nightly \
-            --title "Nightly" \
-            --notes-file release_notes.txt \
-            --prerelease
-      
-          gh release upload nightly build/lara.ipa --clobber
+          set -euo pipefail
+          IPA="build/lara-f2-${VERSION}.ipa"
+          mv build/lara.ipa "$IPA"
+          sha256sum "$IPA" > "${IPA}.sha256"
+          ls -lh "$IPA"
+          sed -e "s/{{VERSION}}/${VERSION}/g" -e "s/{{BUILD}}/${BUILD}/g" .github/beta-release-notes.md > release_notes.txt
+          echo "IPA=$IPA" >> "$GITHUB_ENV"
+
+      - name: publish GitHub beta release
+        if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.app_version.outputs.version }}"
+          TAG="v${VERSION}-beta"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --title "lara ${VERSION} Beta (unsigned IPA)" --notes-file release_notes.txt --prerelease
+            gh release upload "$TAG" "$IPA" "${IPA}.sha256" --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "$IPA" "${IPA}.sha256" --repo "$GITHUB_REPOSITORY" --title "lara ${VERSION} Beta (unsigned IPA)" --notes-file release_notes.txt --prerelease
+          fi
