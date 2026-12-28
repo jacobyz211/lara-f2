@@ -41,7 +41,7 @@ struct DynamicStageLiteView: View {
                 }
             }
 
-            Section(footer: Text(L("Installs a floating picker and app windows in SpringBoard. A respring or Stop removes them. Keep the SpringBoard RemoteCall session open while this is running."))) {
+            Section(footer: Text(L("Installs a floating picker and app windows in SpringBoard. A respring or Stop removes them. While it runs, lara keeps its SpringBoard connection alive in the background with a silent audio session. Warning: this keeps the exploit runtime active while lara is backgrounded — force-quitting lara while Dynamic Stage Lite runs can reboot the device. Stop it before leaving lara."))) {
                 EmptyView()
             }
 
@@ -56,35 +56,45 @@ struct DynamicStageLiteView: View {
     }
 
     private func apply() {
-        guard let proc = cyProcPtr(mgr) else { status = L("RemoteCall on SpringBoard is not ready."); return }
+        guard mgr.rcready, mgr.sbProc != nil else { status = L("RemoteCall on SpringBoard is not ready."); return }
         working = true
         status = L("Installing…")
         let slots = Int32(maxSlots)
-        DispatchQueue.global(qos: .userInitiated).async {
-            let ok = cy_stagestrip_apply(proc, slots)
+        CyanideHomeRuntime.bootstrap()
+        CyanideHomeRuntime.runSpringBoardWithSession(mgr, name: "Dynamic Stage Lite", work: { proc in
+            let procPtr = Unmanaged.passUnretained(proc).toOpaque()
+            let ok = cy_stagestrip_apply(procPtr, slots)
             if ok { cy_stagestrip_start_loop() }
-            DispatchQueue.main.async {
-                working = false
-                running = cy_stagestrip_running()
-                status = ok ? L("Dynamic Stage Lite installed.") : L("Install failed. Check the log.")
-                mgr.logmsg("[DynamicStageLite] apply ok=\(ok) slots=\(slots)")
+            return ok
+        }, completion: { ok in
+            working = false
+            running = cy_stagestrip_running()
+            if ok {
+                mgr.stageStripBackgroundHold = true
+                AudioKeepAlive.shared.start()
+                mgr.logmsg("lifecycle background: Dynamic Stage Lite hold active")
             }
-        }
+            status = ok ? L("Dynamic Stage Lite installed.") : L("Install failed. Check the log.")
+            mgr.logmsg("[DynamicStageLite] apply ok=\(ok) slots=\(slots)")
+        })
     }
 
     private func stop() {
-        let proc = cyProcPtr(mgr)
         working = true
         status = L("Stopping…")
-        DispatchQueue.global(qos: .userInitiated).async {
-            let ok = cy_stagestrip_stop(proc)
+        CyanideHomeRuntime.bootstrap()
+        CyanideHomeRuntime.runSpringBoardWithSession(mgr, name: "Dynamic Stage Lite stop", work: { proc in
+            let procPtr = Unmanaged.passUnretained(proc).toOpaque()
+            let ok = cy_stagestrip_stop(procPtr)
             cy_stagestrip_forget()
-            DispatchQueue.main.async {
-                working = false
-                running = cy_stagestrip_running()
-                status = ok ? L("Stopped.") : L("Stop incomplete; respring to clear.")
-                mgr.logmsg("[DynamicStageLite] stop ok=\(ok)")
-            }
-        }
+            return ok
+        }, completion: { ok in
+            working = false
+            running = cy_stagestrip_running()
+            AudioKeepAlive.shared.stop()
+            mgr.releaseStageStripBackgroundHold()
+            status = ok ? L("Stopped.") : L("Stop incomplete; respring to clear.")
+            mgr.logmsg("[DynamicStageLite] stop ok=\(ok)")
+        })
     }
 }

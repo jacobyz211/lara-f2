@@ -4,35 +4,26 @@
 
 ## New in {{VERSION}}
 
-- Merged upstream lara `v2.0.2-terminus` beta (experimental branch `terminus-only`):
-  - Terminus core adapted from Cyanide beta-5 (same core family as Cyanide 2.0.9 / 2.0.25).
-  - iPhone 18 (A19 Pro) wide-VA / MTE fixes (v2.0.1-terminus): fixes Initialize System failures and socket setup on iOS 27.0.1 builds like 24A446.
-  - 20-second RemoteCall initialization watchdog.
-  - Backgrounding now stops the Terminus runtime cleanly and foreground restores it over the cached context.
-  - Kernelcache download UI was removed upstream in this branch.
-- Dynamic Stage Lite / Stage Strip: ported the current Cyanide `stagestrip.m`, which adds the iOS 27 fixes missing from lara's older port:
-  - App launch from the picker now falls back to `SBSLaunchApplicationWithIdentifier` on the main thread and to a foreground launch when the SpringBoard scene call fails.
-  - Scene manager lookup now falls back to the app delegate / `UIApplication` connected scenes when `SBSceneManagerCoordinator` fails.
-  - Faster `externalApplicationSceneHandlesForBundleIdentifiers:` scene lookup.
-  - The picker cog now opens lara itself (`com.roooot.lara`) as the "self" app.
+- Merged upstream lara `v2.0.4-terminus` (includes `v2.0.3-terminus`):
+  - MTE `aned` panic fix for iPhone 18,3 / iOS 27.0.1 (24A446): on MTE hardware the default is now the MTE-safe socket carrier only, and the ANE engine `pipe_count` is patched so `aned` does not crash on ANE teardown. This targets the lag, freeze and reboot seen after running Dynamic Stage Lite on iPhone 18,3 / 24A446.
+  - Hybrid smart port: 39-bit classic v1.1.3 batch path plus 42-bit/MTE path, with the audit 190 P0/P1 fixes (exact-write helpers, bounded cleanup, safer lifecycle resume).
+  - Foreground resume now always runs off-main with generation checks.
+  - Removed the dead legacy Duo overlay files (`terminus_remote_call.*`, `terminus_worker_io.*`).
+- Dynamic Stage Lite:
+  - Apply and Stop now hold lara's RemoteCall operation gate, so going inactive or to the background during install/stop can no longer destroy the RemoteCall session and Terminus carrier mid-call.
+  - While Dynamic Stage Lite runs, lara keeps its SpringBoard RemoteCall and Terminus carrier alive in the background with a silent audio session (same method as Axon Lite / Cyanide Keep Alive), so the picker and floating windows keep working when you leave lara.
+  - If the background hold is not active, the Stage Lite control loop is stopped before background teardown.
+  - **Warning:** force-quitting lara while Dynamic Stage Lite runs keeps the exploit runtime active in the background; stop Dynamic Stage Lite before killing the app.
 - dirtyZero "Hide Dock Background" on iOS 26/27:
-  - Old file zeroing does not change the Liquid Glass Dock on iOS 26/27, so it now applies the SpringBoard Tools Dock material "Disabled" in SpringBoard memory (no respring needed; a respring restores the stock Dock).
-  - Tweak range raised to iOS 26.9 (also shows on iOS 27).
-  - Older iOS versions still use the original file zeroing.
-- App Switcher Grid:
-  - The Applying tab "Enable Grid App Switcher" button now uses the Cyanide port (`ch_appswitchergrid_apply` / `stop`) and binds the SpringBoard session first, same as the Cyanide Home view.
-  - `[ASG]` debug log lines are now written to the lara log.
-- Axon Lite background hold:
-  - While Axon Lite runs, lara now keeps its SpringBoard RemoteCall and Terminus carrier alive in the background, including when Notification Center or Control Center makes the app inactive. The polling loop no longer gets torn down when you pull down Notification Center.
-  - Uses a looping silent audio session (same method as Cyanide's DSKeepAlive) so iOS keeps lara running in the background.
-  - Stopping Axon Lite restores the normal background teardown.
-  - **Warning:** force-quitting lara while Axon Lite runs keeps the exploit runtime active in the background; stop Axon Lite before killing the app.
-- Kept the fork features: iPad Dock port, App Switcher Grid already-on guard, Xcode 26.6 build fix (the new core already uses the iOS 27 `HOST_VM_INFO64` layout), CI full error logs, and automatic versioned beta releases.
-- Version bump to 2.0.2.1 (build 51).
+  - The Dock background view on iOS 26/27 is not an `MTMaterialView` (Liquid Glass wraps it in `SBHomeScreenMaterialView`), so the previous SpringBoard Tools Dock material path found nothing.
+  - Now hides `SBDockView.backgroundView` directly, sets `backgroundAlpha` to 0 (so SpringBoard's own fade still works), and hides the iPad floating Dock platter/shadow. Applying Visible / Color restores it.
+  - If the Dock view cannot be found, the alert now shows the real reason instead of a false success.
+- Kept the fork features: iPad Dock port, App Switcher Grid already-on guard, Axon Lite background hold, Xcode 26.6 build fix, CI full error logs, and automatic versioned beta releases.
+- Version bump to 2.0.4.1 (build 53).
 
-## Known issue
+## Known limitation
 
-- App Switcher Grid: the port code and the Cyanide source are identical. If the grid still shows no apps on your device, check the lara log for `[ASG]` lines and share them. The new Terminus core may change this behavior.
+- App Switcher Grid uses the same `switcherStyle` method swap as Cyanide. The grid layout and swipe animation are Apple's own iPad-style switcher on iPhone; lara does not change the swipe physics or the app snapshot/reload flash.
 
 ## Build details
 
@@ -40,7 +31,7 @@
 - Build: {{BUILD}}
 - Type: unsigned IPA (`arm64e`, entitlements embedded with ldid)
 - Install: sideload with Feather, Sideloadly, or AltStore
-- Base: lara-f2 v2.0.2-terminus beta
+- Base: lara-f2 v2.0.4-terminus beta
 
 ## Notes
 

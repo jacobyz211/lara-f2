@@ -16,12 +16,14 @@ final class AudioKeepAlive {
     private let lock = NSLock()
     private var player: AVAudioPlayer?
     private var running = false
+    private var users = 0
     private var observersInstalled = false
 
     private init() {}
 
     func start() {
         lock.lock()
+        users += 1
         if running {
             lock.unlock()
             return
@@ -36,6 +38,11 @@ final class AudioKeepAlive {
 
     func stop() {
         lock.lock()
+        if users > 0 { users -= 1 }
+        if users > 0 || !running {
+            lock.unlock()
+            return
+        }
         running = false
         player?.stop()
         player = nil

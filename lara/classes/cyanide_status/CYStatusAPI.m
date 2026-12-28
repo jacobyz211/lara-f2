@@ -117,6 +117,9 @@ CY_EXPORT void cy_nsbar_forget(void) { nsbar_forget_remote_state(); }
 CY_EXPORT void cy_stop_all_status_overlays(void)
 {
     if (!remote_call_has_local_state() || ch_remote_session_is_broken()) return;
+    if (stagestrip_control_loop_running()) {
+        (void)stagestrip_stop_in_session();
+    }
     (void)statbar_stop_in_session();
     (void)nsbar_stop_in_session();
     (void)nicebarlite_stop_in_session();
@@ -401,16 +404,21 @@ CY_EXPORT void cy_fastlockx_forget(void) { fastlockx_lite_forget_remote_state();
 
 CY_EXPORT bool cy_stagestrip_apply(void *proc, int maxSlots)
 {
-    if (!proc) return false;
-    cy_set_external_proc(cy_proc(proc));
-    return stagestrip_apply_in_session(maxSlots);
+    bool owned = false;
+    if (!cy_begin_sb(proc, &owned)) return false;
+    bool ok = stagestrip_apply_in_session(maxSlots);
+    cy_end_sb(owned);
+    return ok;
 }
 
 CY_EXPORT void cy_stagestrip_start_loop(void) { stagestrip_start_control_loop(); }
 CY_EXPORT bool cy_stagestrip_stop(void *proc)
 {
-    if (proc) cy_set_external_proc(cy_proc(proc));
-    return stagestrip_stop_in_session();
+    bool owned = false;
+    if (!cy_begin_sb(proc, &owned)) return false;
+    bool ok = stagestrip_stop_in_session();
+    cy_end_sb(owned);
+    return ok;
 }
 CY_EXPORT bool cy_stagestrip_running(void) { return stagestrip_control_loop_running(); }
 CY_EXPORT void cy_stagestrip_forget(void) { stagestrip_forget_remote_state(); }

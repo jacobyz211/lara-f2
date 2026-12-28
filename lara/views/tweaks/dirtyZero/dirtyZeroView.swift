@@ -121,7 +121,9 @@ struct dirtyZeroView: View {
             if ok {
                 Alertinator.shared.alert(title: "Dock background hidden!", body: "The Dock material is now disabled in SpringBoard's memory for this session. A respring restores the stock Dock.")
             } else {
-                Alertinator.shared.alert(title: "Could not hide the Dock background", body: "Check the lara log for the SpringBoard Tools message.")
+                let msg = String(cString: why)
+                let detail = msg.isEmpty ? "Check the lara log for the SpringBoard Tools message." : "\(msg) Check the lara log for details."
+                Alertinator.shared.alert(title: "Could not hide the Dock background", body: detail)
             }
         }
     }

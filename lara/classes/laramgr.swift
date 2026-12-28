@@ -147,6 +147,8 @@ final class laramgr: ObservableObject {
     // background teardown again.
     var axonLiteBackgroundHold = false
     private var axonLiteHoldSkipped = false
+    var stageStripBackgroundHold = false
+    private var stageStripHoldSkipped = false
     var wasDsReadyBeforeLifecycle = false
     var wasRcReadyBeforeLifecycle = false
     private var vfsOpSeq = 0
@@ -594,15 +596,17 @@ final class laramgr: ObservableObject {
             completion()
             return
         }
-        if axonLiteBackgroundHold {
-            axonLiteHoldSkipped = true
-            print("[lifecycle] suspendForBackground skipped: Axon Lite background hold active")
+        if axonLiteBackgroundHold || stageStripBackgroundHold {
+            axonLiteHoldSkipped = axonLiteBackgroundHold
+            stageStripHoldSkipped = stageStripBackgroundHold
+            print("[lifecycle] suspendForBackground skipped: background hold active (axon=\(axonLiteBackgroundHold) stage=\(stageStripBackgroundHold))")
             fflush(stdout)
-            logmsg("lifecycle background: Axon Lite hold keeps RemoteCall/carrier alive")
+            logmsg("lifecycle background: background hold keeps RemoteCall/carrier alive")
             completion()
             return
         }
         axonLiteHoldSkipped = false
+        stageStripHoldSkipped = false
         backgroundSuspendInFlight = true
         sceneResume.invalidate(suspended: dsready)
         bumpLifecycleGeneration()
@@ -642,7 +646,7 @@ final class laramgr: ObservableObject {
             // Foreground resume reinitializes the Terminus runtime over the
             // cached slide/context via ds_resume_carrier().
             ds_suspend_carrier()
-            print("[lifecycle] suspendForBackground: carrier suspended (Terminus runtime stopped clean)")
+            print("[lifecycle] suspendForBackground: carrier suspended (socket queue restored; runtime retained)")
             print("[lifecycle] suspendForBackground cleanup done (carrier suspended)")
             fflush(stdout)
             DispatchQueue.main.async {
@@ -657,13 +661,26 @@ final class laramgr: ObservableObject {
         }
     }
 
-    // Called when Axon Lite stops. If its background hold skipped the normal
-    // background teardown, run that teardown now (if still backgrounded).
+    // Called when Axon Lite or Dynamic Stage Lite stops. If its background
+    // hold skipped the normal background teardown, run that teardown now
+    // (if still backgrounded and no other hold is active).
     func releaseAxonLiteBackgroundHold() {
         axonLiteBackgroundHold = false
-        guard axonLiteHoldSkipped, appInBackground, !sceneIsActive,
+        finishBackgroundHoldIfNeeded()
+    }
+
+    func releaseStageStripBackgroundHold() {
+        stageStripBackgroundHold = false
+        finishBackgroundHoldIfNeeded()
+    }
+
+    private func finishBackgroundHoldIfNeeded() {
+        guard !axonLiteBackgroundHold, !stageStripBackgroundHold else { return }
+        guard axonLiteHoldSkipped || stageStripHoldSkipped else { return }
+        guard appInBackground, !sceneIsActive,
               !backgroundSuspendInFlight, !lifecycleTeardownInFlight else { return }
         axonLiteHoldSkipped = false
+        stageStripHoldSkipped = false
         appInBackground = false
         suspendForBackground {}
     }
@@ -764,6 +781,7 @@ final class laramgr: ObservableObject {
         sceneIsActive = true
         appInBackground = false
         axonLiteHoldSkipped = false
+        stageStripHoldSkipped = false
         if showrespring {
             showrespring = false
             logmsg("(respring) overlay cleared on foreground")
@@ -790,37 +808,11 @@ final class laramgr: ObservableObject {
                     logmsg("lifecycle foreground: preserving exploit and RemoteCall")
                 }
             } else {
-                // Fast foreground resume: ds_resume_carrier switches to the
-                // already-initialized Terminus ANE-direct runtime (or reopens
-                // the socket carrier) without ds_run/proc-walk. Run it directly
-                // on main (sub-ms) instead of queueing behind cleanup work.
-                sceneResume.invalidate(suspended: false)
-                let t0 = CFAbsoluteTimeGetCurrent()
-                let rr = ds_resume_carrier()
-                let ms = (CFAbsoluteTimeGetCurrent() - t0) * 1000.0
-                print(String(format: "[lifecycle] fast resume carrier=%d hadRc=%d resume_ms=%.1f", rr, wasRcReadyBeforeLifecycle ? 1 : 0, ms))
-                fflush(stdout)
-                if rr == 0 {
-                    if wasRcReadyBeforeLifecycle {
-                        wasRcReadyBeforeLifecycle = false
-                        if ds_hw_mte_enabled() != 0 {
-                            logmsg("lifecycle foreground: MTE hardware — automatic RemoteCall resume disabled (tap Initialize RemoteCall manually)")
-                        } else {
-                            logmsg("lifecycle foreground: fast resume ok; rebuilding RemoteCall")
-                            rcinitRecovering(process: "SpringBoard", migbypass: false)
-                        }
-                    } else {
-                        logmsg("lifecycle foreground: fast resume ok; exploit preserved")
-                    }
-                } else {
-                    rcLastError = "Background resume failed (\(rr)); retrying."
-                    logmsg("lifecycle foreground: fast resume failed (\(rr)); scheduling retry")
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                        guard let self, self.sceneIsActive, self.dsready,
-                              !self.backgroundSuspendInFlight, !self.lifecycleTeardownInFlight else { return }
-                        self.handleSceneBecameActive()
-                    }
-                }
+                // Foreground resume must run off-main: reopen the socket
+                // carrier (39-bit) or keep the retained persistent bulk
+                // session (42-bit MTE) on cleanupQueue, with SceneResume
+                // generation checks.
+                resumeAfterBackground()
             }
             return
         }

@@ -266,19 +266,91 @@ static uint64_t ch_sbmat_root_folder_view(void)
     uint64_t ctrl = r_msg2_main(r_class("SBIconController"), "sharedInstance", 0, 0, 0, 0);
     uint64_t mgr = r_is_objc_ptr(ctrl) ? r_msg2_main(ctrl, "iconManager", 0, 0, 0, 0) : 0;
     uint64_t root = r_is_objc_ptr(mgr) ? r_msg2_main(mgr, "rootFolderController", 0, 0, 0, 0) : 0;
-    return r_is_objc_ptr(root) ? r_msg2_main(root, "rootFolderView", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(root)) return 0;
+    uint64_t view = r_responds_main(root, "rootFolderView")
+        ? r_msg2_main(root, "rootFolderView", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(view) && r_responds_main(root, "rootFolderViewIfLoaded"))
+        view = r_msg2_main(root, "rootFolderViewIfLoaded", 0, 0, 0, 0);
+    return view;
+}
+
+static uint64_t ch_sbmat_dock_view(void)
+{
+    uint64_t rootView = ch_sbmat_root_folder_view();
+    return r_is_objc_ptr(rootView) && r_responds_main(rootView, "dockView")
+        ? r_msg2_main(rootView, "dockView", 0, 0, 0, 0) : 0;
 }
 
 // The dock's material view, straight from the home screen's view
-// controllers (a view walk is too slow). 0 when not found.
+// controllers (a view walk is too slow). 0 when not found. On iOS 26/27 the
+// Dock background is wrapped in SBHomeScreenMaterialView and is not itself an
+// MTMaterialView, so callers also use ch_sbmat_hide_dock_background().
 static uint64_t ch_sbmat_dock_material_view(void)
 {
-    uint64_t rootView = ch_sbmat_root_folder_view();
-    uint64_t dock = r_is_objc_ptr(rootView) && r_responds_main(rootView, "dockView")
-        ? r_msg2_main(rootView, "dockView", 0, 0, 0, 0) : 0;
+    uint64_t dock = ch_sbmat_dock_view();
     uint64_t bg = r_is_objc_ptr(dock) && r_responds_main(dock, "backgroundView")
         ? r_msg2_main(dock, "backgroundView", 0, 0, 0, 0) : 0;
     return r_is_objc_ptr(bg) && r_msg2_main(bg, "isKindOfClass:", r_class("MTMaterialView"), 0, 0, 0) ? bg : 0;
+}
+
+// Hides or restores the Dock background directly, without relying on the
+// background view being an MTMaterialView (iOS 26/27 Liquid Glass wraps it in
+// SBHomeScreenMaterialView). Also handles the iPad floating Dock platter.
+static bool ch_sbmat_set_dock_background_hidden(bool hidden)
+{
+    bool acted = false;
+    uint64_t dock = ch_sbmat_dock_view();
+    if (r_is_objc_ptr(dock)) {
+        uint64_t bg = r_responds_main(dock, "backgroundView")
+            ? r_msg2_main(dock, "backgroundView", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(bg) && r_responds_main(bg, "setHidden:")) {
+            r_msg2_main(bg, "setHidden:", hidden ? 1 : 0, 0, 0, 0);
+            acted = true;
+        }
+        if (r_responds_main(dock, "setBackgroundAlpha:")) {
+            double alpha = hidden ? 0.0 : 1.0;
+            r_msg2_main_raw(dock, "setBackgroundAlpha:", &alpha, sizeof(alpha),
+                            NULL, 0, NULL, 0, NULL, 0);
+            acted = true;
+        }
+        if (r_responds_main(dock, "setNeedsLayout"))
+            r_msg2_main(dock, "setNeedsLayout", 0, 0, 0, 0);
+        ch_logf("[SBMAT] dock view=0x%llx backgroundView=%s hidden=%d\n",
+               dock, r_is_objc_ptr(bg) ? "found" : "nil", hidden ? 1 : 0);
+    } else {
+        ch_logf("[SBMAT] dock view: not found\n");
+    }
+
+    uint64_t ctrl = r_msg2_main(r_class("SBIconController"), "sharedInstance", 0, 0, 0, 0);
+    uint64_t mgr = r_is_objc_ptr(ctrl) ? r_msg2_main(ctrl, "iconManager", 0, 0, 0, 0) : 0;
+    uint64_t fvc = r_is_objc_ptr(mgr) && r_responds_main(mgr, "floatingDockViewController")
+        ? r_msg2_main(mgr, "floatingDockViewController", 0, 0, 0, 0) : 0;
+    uint64_t fdv = r_is_objc_ptr(fvc) && r_responds_main(fvc, "dockView")
+        ? r_msg2_main(fvc, "dockView", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(fdv)) {
+        uint64_t platter = r_responds_main(fdv, "mainPlatterView")
+            ? r_msg2_main(fdv, "mainPlatterView", 0, 0, 0, 0) : 0;
+        if (r_is_objc_ptr(platter)) {
+            if (r_responds_main(platter, "setHidden:")) {
+                r_msg2_main(platter, "setHidden:", hidden ? 1 : 0, 0, 0, 0);
+                acted = true;
+            }
+            uint64_t pbg = r_responds_main(platter, "backgroundView")
+                ? r_msg2_main(platter, "backgroundView", 0, 0, 0, 0) : 0;
+            if (r_is_objc_ptr(pbg) && r_responds_main(pbg, "setHidden:")) {
+                r_msg2_main(pbg, "setHidden:", hidden ? 1 : 0, 0, 0, 0);
+                acted = true;
+            }
+            uint64_t shadow = r_responds_main(platter, "shadowView")
+                ? r_msg2_main(platter, "shadowView", 0, 0, 0, 0) : 0;
+            if (r_is_objc_ptr(shadow) && r_responds_main(shadow, "setHidden:")) {
+                r_msg2_main(shadow, "setHidden:", hidden ? 1 : 0, 0, 0, 0);
+                acted = true;
+            }
+            ch_logf("[SBMAT] floating dock platter=0x%llx hidden=%d\n", platter, hidden ? 1 : 0);
+        }
+    }
+    return acted;
 }
 
 // Recipes of items set to Disabled, during an apply.
@@ -460,9 +532,11 @@ bool ch_sbmat_apply(NSDictionary<NSString *, NSDictionary *> *config, NSString *
     NSMutableArray<NSString *> *allNames = [NSMutableArray array];
     NSMutableSet<NSString *> *disabled = [NSMutableSet set];
     NSMutableDictionary<NSString *, NSData *> *files = [NSMutableDictionary dictionary];
+    CHSBMatMode dockMode = CHSBMatModeVisible;
     for (const CHSBMatItem *item = kCHSBMatItems; item->key; item++) {
         NSDictionary *c = [config[@(item->key)] isKindOfClass:NSDictionary.class] ? config[@(item->key)] : nil;
         CHSBMatMode mode = (CHSBMatMode)[c[@"mode"] integerValue];
+        if (strcmp(item->key, "dock") == 0) dockMode = mode;
         NSArray *rgba = [c[@"color"] isKindOfClass:NSArray.class] ? c[@"color"] : nil;
         double blur = c[@"blur"] ? [c[@"blur"] doubleValue] : item->defaultBlur;
         ch_logf("[SBMAT] %s: %s%s\n", item->key, mode == CHSBMatModeColor ? "Color" : mode == CHSBMatModeDisabled ? "Disabled" : "Visible",
@@ -578,14 +652,19 @@ bool ch_sbmat_apply(NSDictionary<NSString *, NSDictionary *> *config, NSString *
     //    and the Home Screen backdrop behind the app switcher. Folders and
     //    banners are made when needed and get the new recipes from the cache.
     g_ch_sbmat_disabled = [disabled copy];
-    uint64_t dockView = ch_sbmat_dock_material_view();
-    bool dockOK = dockView && ch_sbmat_reload_view(dockView, true);
+    uint64_t dockMaterial = ch_sbmat_dock_material_view();
+    bool dockOK = dockMaterial && ch_sbmat_reload_view(dockMaterial, true);
+    bool dockActed = ch_sbmat_set_dock_background_hidden(dockMode == CHSBMatModeDisabled);
     NSSet<NSString *> *managed = [NSSet setWithArray:allNames];
     ch_sbmat_reload_folder_icons(managed);
     ch_sbmat_reload_control_center(managed);
     ch_sbmat_reload_home_backdrop(managed);
     ch_logf("[SBMAT] applied: %lu recipe(s) changed, dock %s\n", (unsigned long)files.count,
-           dockOK ? "reloaded" : dockView ? "not reloaded" : "not found");
+           dockOK ? "reloaded" : dockMaterial ? "not reloaded" : (dockActed ? "background hidden" : "not found"));
+    if (dockMode == CHSBMatModeDisabled && !dockActed) {
+        *why = @"SpringBoard's Dock background view was not found.";
+        return false;
+    }
     return true;
 }
 
