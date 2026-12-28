@@ -19,6 +19,8 @@
   </p>
 </div>
 
+> **jacobyz211 fork (v1.1.0.1):** based on lara-f2 v1.1.0a with the iOS 27 iPad Dock from Cyanide 2.0.9 and the App Switcher Grid already-on guard. Unsigned beta IPAs are published on the [fork releases page](https://github.com/jacobyz211/lara-f2/releases).
+
 > **AI-generated security research.** This repository and its docs were written by autonomous
 > AI agents for authorized research on hardware the project owner owns and Apple's publicly
 > shipped firmware, for coordinated disclosure. lara-f2 is a **data-only** kernel R/W port:

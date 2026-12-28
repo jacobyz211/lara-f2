@@ -60,8 +60,15 @@ bool ch_appswitchergrid_apply(void)
     }
 
     if (!gASGOriginalSwitcherStyleImp || gASGSwitcherStyleMethod != switcherStyleMethod) {
-        gASGOriginalSwitcherStyleImp = r_dlsym_call(R_TIMEOUT, "method_getImplementation",
-                                                   switcherStyleMethod, 0, 0, 0, 0, 0, 0, 0);
+        uint64_t currentImp = r_dlsym_call(R_TIMEOUT, "method_getImplementation",
+                                           switcherStyleMethod, 0, 0, 0, 0, 0, 0, 0);
+        if (currentImp == return2Imp) {
+            // Still on from before lara was closed. The stock one is not
+            // known here, so nothing is kept to "restore" by mistake.
+            ch_logf("[ASG] Grid App Switcher is already on. Respring restores stock.\n");
+            return true;
+        }
+        gASGOriginalSwitcherStyleImp = currentImp;
         gASGSwitcherStyleMethod = switcherStyleMethod;
     }
     if (!gASGOriginalSwitcherStyleImp) {
