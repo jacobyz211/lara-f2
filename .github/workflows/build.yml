@@ -33,6 +33,10 @@ jobs:
         run: xcodebuild -version
 
       - name: install ldid
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: "1"
+          HOMEBREW_NO_ANALYTICS: "1"
+          HOMEBREW_NO_INSTALL_CLEANUP: "1"
         run: brew install ldid
 
       - name: build
