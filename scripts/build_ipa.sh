@@ -7,6 +7,7 @@ mkdir -p build
 echo "Build Started!"
 echo
 
+set +e
 xcodebuild \
   -project lara.xcodeproj \
   -scheme lara \
@@ -18,7 +19,14 @@ xcodebuild \
   CODE_SIGN_IDENTITY="" \
   CODE_SIGN_ENTITLEMENTS="Config/lara.entitlements" \
   archive \
-  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | xcpretty
+  -archivePath "$PWD/build/lara.xcarchive" 2>&1 | tee build/xcodebuild.log
+rc=${PIPESTATUS[0]}
+set -e
+if [ "$rc" -ne 0 ]; then
+  echo "xcodebuild failed (exit $rc). Errors:"
+  grep -E "error:| fatal error|BUILD FAILED|Undefined symbols|The following build commands failed" build/xcodebuild.log | head -80 || true
+  exit "$rc"
+fi
 
 APP_PATH="$PWD/build/lara.xcarchive/Products/Applications/lara.app"
 if [ ! -d "$APP_PATH" ]; then
