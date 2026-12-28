@@ -11,6 +11,7 @@
   - Falls back to direct controller construction with `initWithWindowScene:homeScreenContextProvider:applicationController:`.
 - Kept the App Switcher Grid already-on guard: applying it again after reopening the app no longer saves the grid method as the original, and it no longer conflicts with iPad Dock.
 - Kept all upstream lara v1.1.2 features and tweaks enabled.
+- Fixed the upstream build break on Xcode 26.6: the Terminus runtime now uses the iOS 27 kernel `HOST_VM_INFO64` word count (0x68 words / 0x1a0 bytes) instead of the smaller iPhoneOS 26.5 SDK struct size, so `terminus_bulk.m` and `terminus_ane_read.m` compile again.
 - CI now prints full xcodebuild errors and keeps `build/xcodebuild.log` when the build fails.
 - Added automatic unsigned arm64e IPA builds and versioned beta releases on every push to `main`.
 
