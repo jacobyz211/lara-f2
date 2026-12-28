@@ -134,7 +134,7 @@ final class AudioKeepAlive {
         let channels: UInt16 = 1
         let bitsPerSample: UInt16 = 16
         let blockAlign = channels * (bitsPerSample / 8)
-        let dataSize = sampleRate * blockAlign
+        let dataSize = sampleRate * UInt32(blockAlign)
         let byteRate = sampleRate * UInt32(blockAlign)
 
         var wav = Data(capacity: 44 + Int(dataSize))
@@ -152,7 +152,7 @@ final class AudioKeepAlive {
         wav.appendLE(dataSize)
         wav.append(Data(count: Int(dataSize)))
         do {
-            try wav.write(to: url, options: .atomic)
+            try wav.write(to: url, options: Data.WritingOptions.atomic)
             return true
         } catch {
             print("[keepalive] could not write silent wav: \(error.localizedDescription)")
