@@ -149,13 +149,15 @@ struct RemoteView: View {
                 
                 Button {
                     run("Enable Grid App Switcher") {
-                        let result = enable_grid_app_switcher(mgr.sbProc)
-                        return result == 0
-                            ? "enable_grid_app_switcher() -> ok"
-                            : "enable_grid_app_switcher() -> failed (\(result))"
+                        guard let proc = mgr.sbProc else { return "enable_grid_app_switcher() -> failed (no RemoteCall)" }
+                        ch_remote_set_session(proc)
+                        let ok = ch_appswitchergrid_apply()
+                        return ok
+                            ? "ch_appswitchergrid_apply() -> ok"
+                            : "ch_appswitchergrid_apply() -> failed"
                     }
                 } label: {
-                    Text("Enable Grid App Switcher (Broken animation)")
+                    Text("Enable Grid App Switcher (Cyanide port)")
                 }
                 
                 Button {

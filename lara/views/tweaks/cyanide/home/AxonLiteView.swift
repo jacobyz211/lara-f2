@@ -3,9 +3,10 @@
 //  lara-f2 — Cyanide Home/SpringBoard port (AGPL-3.0, kolbicz/Cyanide)
 //
 //  Axon Lite groups Notification Center notifications by app with a live
-//  RemoteCall polling loop. Keep lara in the foreground while running;
-//  lara's lifecycle teardown destroys the SpringBoard RemoteCall when the app
-//  leaves the foreground.
+//  RemoteCall polling loop. While running, laramgr keeps the SpringBoard
+//  RemoteCall and Terminus carrier alive in the background (silent audio
+//  keep-alive, same method as Cyanide's DSKeepAlive); stopping Axon Lite runs
+//  the normal background teardown again.
 //
 
 import SwiftUI
@@ -32,7 +33,9 @@ final class AxonLiteController: ObservableObject {
         }
         lock.lock(); flag = true; lock.unlock()
         running = true
-        status = L("Running. Keep lara in the foreground.")
+        status = L("Running. Background hold active.")
+        mgr.axonLiteBackgroundHold = true
+        AudioKeepAlive.shared.start()
         CyanideHomeRuntime.bootstrap()
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -56,10 +59,12 @@ final class AxonLiteController: ObservableObject {
             } else {
                 ch_axonlite_forget()
             }
+            AudioKeepAlive.shared.stop()
             DispatchQueue.main.async {
                 self.running = false
                 self.status = L("Stopped.")
                 mgr.logmsg("(ch) Axon Lite stopped")
+                mgr.releaseAxonLiteBackgroundHold()
             }
         }
     }
@@ -86,7 +91,7 @@ struct AxonLiteView: View {
     var body: some View {
         List {
             Section(header: HeaderLabel(text: "Axon Lite", icon: "bell.badge"),
-                    footer: Text("Groups Notification Center notifications by app with a filter strip and coalesced expansion. This is a live loop that polls SpringBoard while lara stays in the foreground; leaving the app tears down lara's RemoteCall and stops the tweak. A respring also restores normal notifications.")) {
+                    footer: Text("Groups Notification Center notifications by app with a filter strip and coalesced expansion. While Axon Lite runs, lara keeps its SpringBoard connection alive in the background with a silent audio session so the bar stays usable in Notification Center. Warning: this keeps the exploit runtime active while lara is backgrounded — force-quitting lara while Axon Lite runs can reboot the device. Stop Axon Lite before leaving lara. A respring restores normal notifications.")) {
                 CyanideHomeRunButton(title: controller.running ? "Stop Axon Lite" : "Start Axon Lite",
                                      systemImage: controller.running ? "stop.circle" : "play.circle",
                                      disabled: !mgr.rcready, running: false) {

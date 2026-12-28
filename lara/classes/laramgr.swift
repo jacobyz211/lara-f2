@@ -140,6 +140,13 @@ final class laramgr: ObservableObject {
     }
     var lifecycleTeardownInFlight = false
     var sceneIsActive = false
+    // Axon Lite background hold: while Axon Lite is running, keep the
+    // SpringBoard RemoteCall and the Terminus carrier alive in the background
+    // (with silent audio keep-alive) so its tap loop keeps working from
+    // Notification Center. Off by default; stopping Axon Lite runs the normal
+    // background teardown again.
+    var axonLiteBackgroundHold = false
+    private var axonLiteHoldSkipped = false
     var wasDsReadyBeforeLifecycle = false
     var wasRcReadyBeforeLifecycle = false
     private var vfsOpSeq = 0
@@ -587,6 +594,15 @@ final class laramgr: ObservableObject {
             completion()
             return
         }
+        if axonLiteBackgroundHold {
+            axonLiteHoldSkipped = true
+            print("[lifecycle] suspendForBackground skipped: Axon Lite background hold active")
+            fflush(stdout)
+            logmsg("lifecycle background: Axon Lite hold keeps RemoteCall/carrier alive")
+            completion()
+            return
+        }
+        axonLiteHoldSkipped = false
         backgroundSuspendInFlight = true
         sceneResume.invalidate(suspended: dsready)
         bumpLifecycleGeneration()
@@ -639,6 +655,17 @@ final class laramgr: ObservableObject {
                 }
             }
         }
+    }
+
+    // Called when Axon Lite stops. If its background hold skipped the normal
+    // background teardown, run that teardown now (if still backgrounded).
+    func releaseAxonLiteBackgroundHold() {
+        axonLiteBackgroundHold = false
+        guard axonLiteHoldSkipped, appInBackground, !sceneIsActive,
+              !backgroundSuspendInFlight, !lifecycleTeardownInFlight else { return }
+        axonLiteHoldSkipped = false
+        appInBackground = false
+        suspendForBackground {}
     }
 
     private func resumeAfterBackground() {
@@ -736,6 +763,7 @@ final class laramgr: ObservableObject {
         fflush(stdout)
         sceneIsActive = true
         appInBackground = false
+        axonLiteHoldSkipped = false
         if showrespring {
             showrespring = false
             logmsg("(respring) overlay cleared on foreground")

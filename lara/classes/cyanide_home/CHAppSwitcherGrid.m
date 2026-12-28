@@ -8,7 +8,7 @@
 #import <stdio.h>
 
 // Manually flip to true when collecting detailed App Switcher Grid logs.
-static const bool kAppSwitcherGridDebugLogging = false;
+static const bool kAppSwitcherGridDebugLogging = true;
 
 #define ASG_DEBUG_LOG(fmt, ...) do { \
     if (kAppSwitcherGridDebugLogging) ch_logf(fmt, ##__VA_ARGS__); \

@@ -71,16 +71,59 @@ struct dirtyZeroView: View {
     
     func applyTweaks() {
         let tweaks = tweakArray.flatMap { $0.tweaks }.filter { $0.isOn }
-        
+        let ver = doubleSystemVersion()
+        var dockInMemory = false
+
         for tweak in tweaks {
+            // iOS 26/27 draw the Dock with Liquid Glass materials that are not
+            // reloaded from the zeroable recipe files. Hide it in SpringBoard's
+            // memory instead, the same way SpringBoard Tools does.
+            if tweak.name == "Hide Dock Background" && ver >= 26.0 {
+                dockInMemory = true
+                continue
+            }
             for path in tweak.paths {
                 _ = mgr.vfszeropage(at: path, dumb: true)
             }
         }
-        
+
+        if dockInMemory {
+            applyDockBackgroundInMemory()
+            return
+        }
+
         Alertinator.shared.alert(title: "Attempted to apply all tweaks!", body: "Please respring your device to see any changes. Zeroing files with kernel R/W is finicky, so you may have to apply multiple times!", actionLabel: "Respring", action: {
             mgr.respring()
         })
+    }
+
+    // Sets the Dock material to Disabled in SpringBoard Tools' saved config
+    // and applies it in SpringBoard's memory (no respring needed).
+    private func applyDockBackgroundInMemory() {
+        guard mgr.rcready else {
+            Alertinator.shared.alert(title: "RemoteCall Not Ready", body: "Initialize RemoteCall on SpringBoard first (Applying tab).")
+            return
+        }
+        let key = "CYSpringBoardToolsConfig"
+        var config = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Any]] ?? [:]
+        var dock = config["dock"] ?? [:]
+        dock["mode"] = 2
+        if dock["color"] == nil { dock["color"] = [0.5, 0.5, 0.5, 0.5] }
+        if dock["blur"] == nil { dock["blur"] = 30.0 }
+        config["dock"] = dock
+        UserDefaults.standard.set(config, forKey: key)
+
+        mgr.logmsg("(dz) Hide Dock Background -> applying Dock material in SpringBoard memory (iOS 26/27 path)")
+        CyanideHomeRuntime.runSpringBoard(mgr, name: "Hide Dock Background") {
+            var why = [CChar](repeating: 0, count: 512)
+            return ch_sbmat_apply_saved(&why, why.count)
+        } completion: { ok in
+            if ok {
+                Alertinator.shared.alert(title: "Dock background hidden!", body: "The Dock material is now disabled in SpringBoard's memory for this session. A respring restores the stock Dock.")
+            } else {
+                Alertinator.shared.alert(title: "Could not hide the Dock background", body: "Check the lara log for the SpringBoard Tools message.")
+            }
+        }
     }
 }
 
