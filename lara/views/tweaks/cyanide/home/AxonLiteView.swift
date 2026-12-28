@@ -59,11 +59,11 @@ final class AxonLiteController: ObservableObject {
             } else {
                 ch_axonlite_forget()
             }
-            AudioKeepAlive.shared.stop()
             DispatchQueue.main.async {
                 self.running = false
                 self.status = L("Stopped.")
                 mgr.logmsg("(ch) Axon Lite stopped")
+                AudioKeepAlive.shared.stop()
                 mgr.releaseAxonLiteBackgroundHold()
             }
         }
