@@ -114,19 +114,25 @@ struct dirtyZeroView: View {
         UserDefaults.standard.set(config, forKey: key)
 
         mgr.logmsg("(dz) Hide Dock Background -> applying Dock material in SpringBoard memory (iOS 26/27 path)")
+        let why = DockWhyBuffer()
         CyanideHomeRuntime.runSpringBoard(mgr, name: "Hide Dock Background") {
-            var why = [CChar](repeating: 0, count: 512)
-            return ch_sbmat_apply_saved(&why, why.count)
+            why.bytes.withUnsafeMutableBufferPointer { buf in
+                ch_sbmat_apply_saved(buf.baseAddress, buf.count)
+            }
         } completion: { ok in
             if ok {
                 Alertinator.shared.alert(title: "Dock background hidden!", body: "The Dock material is now disabled in SpringBoard's memory for this session. A respring restores the stock Dock.")
             } else {
-                let msg = String(cString: why)
+                let msg = String(cString: why.bytes)
                 let detail = msg.isEmpty ? "Check the lara log for the SpringBoard Tools message." : "\(msg) Check the lara log for details."
                 Alertinator.shared.alert(title: "Could not hide the Dock background", body: detail)
             }
         }
     }
+}
+
+private final class DockWhyBuffer {
+    var bytes = [CChar](repeating: 0, count: 512)
 }
 
 // allows us to put arrays into AppStorage
