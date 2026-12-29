@@ -17,7 +17,13 @@
 - Cylinder (Tweak Loader): tuned between the old too-strong curve and the 2.0.4.2 no-op curve (`scale >= 0.94`, stronger rotation and perspective). **Not tested on a device.**
 - App Switcher Grid: the stock `switcherStyle` implementation is now saved in SpringBoard memory, so Restore Stock Switcher still works after lara restarts. No change to the grid patch itself; the empty-grid report is not reproduced or fixed here.
 - RemoteCall customizer Home Screen Grid: fixed the Dock model using the Home Screen row count. That put multiple rows into the Dock and made Dock icons overlap when you changed Home Screen columns/rows. The Dock now keeps its own one row and only takes the new column count.
-- Version bump to 2.0.4.4 (build 56).
+- Ported useful fixes from Cyanide-terminus Beta 6 (version 2.0.8):
+  - SBCustomizer Arrange Pages now removes empty pages left at the end of the Home Screen after a larger grid uses fewer pages. It leaves the first page, hidden pages, and Edit Pages mode alone.
+  - Drag Coefficient now finds the setter inside SpringBoard with dlsym and moves the addresses by the SpringBoard slide before writing. This targets iPhone 18 (A20) devices where SpringBoard maps UIKit at a different slide.
+  - Undo journal now keeps its entry when SpringBoard cannot be reached during undo, so undo can be tried again instead of being dropped.
+  - SBCustomizer on iPad now skips the Dock icon count and Dock app steps, because the iPad Dock sizes itself.
+- Not ported from Beta 6: new device profiles and Terminus kernel changes (lara already has the iPhone 18,3 / iOS 27.0.1 path), iPad landscape grid field, terminal-only file tools, and the iPad Double-Tap to Lock filler.
+- Version bump to 2.0.4.5 (build 57).
 
 ## Still not fixed / not confirmed
 
