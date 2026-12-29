@@ -25,6 +25,8 @@ struct CyanideHomeTweaksView: View {
                 Section(header: HeaderLabel(text: "SpringBoard", icon: "square.grid.3x3")) {
                     NavigationLink("Axon Lite", destination: AxonLiteView(mgr: mgr))
                         .disabled(!mgr.rcready)
+                    NavigationLink("Pullover Lite", destination: PulloverLiteView(mgr: mgr))
+                        .disabled(!mgr.rcready)
                     NavigationLink("App Switcher Grid", destination: AppSwitcherGridView(mgr: mgr))
                         .disabled(!mgr.rcready)
                     NavigationLink("iPad Dock (App Library)", destination: FloatingDockView(mgr: mgr))

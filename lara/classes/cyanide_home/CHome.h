@@ -108,6 +108,11 @@ bool ch_tweak_undo(CHTweak tweak);
 bool ch_tweak_undo_pending_i(int tweak);
 bool ch_tweak_undo_i(int tweak);
 
+// Pullover Lite
+bool ch_pullover_apply(const char *spec, bool leftHanded);
+bool ch_pullover_stop(void);
+void ch_pullover_forget(void);
+
 // Axon Lite
 bool ch_axonlite_apply(void);
 bool ch_axonlite_reset_selection(void);
