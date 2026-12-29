@@ -56,16 +56,8 @@ struct LaraSpringBoard: LaraEffectRunner {
         case .gravity(let config):
             name = "Gravity Lite"
             let dock = d.bool(forKey: "ch_gravity_dock")
-            let rotation = d.object(forKey: "ch_gravity_rotation") as? Bool ?? true
-            let bounce = number("ch_gravity_bounce", 0.25), friction = number("ch_gravity_friction", 0.1)
-            let resistance = number("ch_gravity_resistance"), angular = number("ch_gravity_angular")
-            let explosion = number("ch_gravity_explosion", 0.5)
-            work = { _ in
-                guard let config else { return ch_gravity_stop() }
-                guard ch_gravity_apply_ex(dock, rotation, config.magnitude, bounce, friction,
-                                          resistance, angular, explosion) else { return false }
-                return ch_gravity_update_angle(config.angle, config.magnitude)
-            }
+            let magnitude = config?.magnitude ?? 0
+            work = { _ in lara_gravity_anim(config != nil, magnitude, dock) }
         case .theme(let id, let enabled):
             name = "SnowBoard Lite"
             cySyncVarRW(mgr)

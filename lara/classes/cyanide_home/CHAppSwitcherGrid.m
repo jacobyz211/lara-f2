@@ -25,6 +25,38 @@ static uint64_t asg_instance_method(uint64_t cls, uint64_t sel)
                         cls, sel, 0, 0, 0, 0, 0, 0);
 }
 
+// Keep the stock switcherStyle IMP in SpringBoard, not only in lara's
+// process. After lara restarts, Restore Stock still works without a respring.
+static uint64_t asg_stored_original(uint64_t cls)
+{
+    uint64_t key = r_sel("chASGOriginalSwitcherStyleImp");
+    if (!r_is_objc_ptr(cls) || !key) return 0;
+    uint64_t num = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
+                                cls, key, 0, 0, 0, 0, 0, 0);
+    if (!r_is_objc_ptr(num)) return 0;
+    return r_msg2_main(num, "unsignedLongLongValue", 0, 0, 0, 0);
+}
+
+static void asg_store_original(uint64_t cls, uint64_t imp)
+{
+    uint64_t key = r_sel("chASGOriginalSwitcherStyleImp");
+    if (!r_is_objc_ptr(cls) || !key) return;
+    if (!imp) {
+        r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                     cls, key, 0, 1, 0, 0, 0, 0);
+        return;
+    }
+    uint64_t numbers = r_class("NSNumber");
+    uint64_t num = r_is_objc_ptr(numbers) ? r_msg2_main(numbers, "alloc", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(num)) return;
+    num = r_msg2_main_raw(num, "initWithUnsignedLongLong:",
+                          &imp, sizeof(imp), NULL, 0, NULL, 0, NULL, 0);
+    if (!r_is_objc_ptr(num)) return;
+    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                 cls, key, num, 1, 0, 0, 0, 0);
+    r_msg2_main(num, "release", 0, 0, 0, 0);
+}
+
 bool ch_appswitchergrid_apply(void)
 {
     uint64_t settingsCls = r_class("SBAppSwitcherSettings");
@@ -62,14 +94,18 @@ bool ch_appswitchergrid_apply(void)
     if (!gASGOriginalSwitcherStyleImp || gASGSwitcherStyleMethod != switcherStyleMethod) {
         uint64_t currentImp = r_dlsym_call(R_TIMEOUT, "method_getImplementation",
                                            switcherStyleMethod, 0, 0, 0, 0, 0, 0, 0);
+        uint64_t saved = asg_stored_original(settingsCls);
         if (currentImp == return2Imp) {
-            // Still on from before lara was closed. The stock one is not
-            // known here, so nothing is kept to "restore" by mistake.
-            ch_logf("[ASG] Grid App Switcher is already on. Respring restores stock.\n");
+            // Still on from before lara was closed. Use the saved stock IMP
+            // when we have it, so Restore works later.
+            if (saved && saved != return2Imp) gASGOriginalSwitcherStyleImp = saved;
+            ch_logf("[ASG] Grid App Switcher is already on. savedOriginal=0x%llx\n",
+                   gASGOriginalSwitcherStyleImp);
             return true;
         }
-        gASGOriginalSwitcherStyleImp = currentImp;
+        gASGOriginalSwitcherStyleImp = saved ? saved : currentImp;
         gASGSwitcherStyleMethod = switcherStyleMethod;
+        if (currentImp != return2Imp) asg_store_original(settingsCls, currentImp);
     }
     if (!gASGOriginalSwitcherStyleImp) {
         ch_logf("[ASG] original switcherStyle IMP unavailable\n");
@@ -96,6 +132,16 @@ bool ch_appswitchergrid_apply(void)
 
 bool ch_appswitchergrid_stop(void)
 {
+    uint64_t settingsCls = r_class("SBAppSwitcherSettings");
+    if (!gASGSwitcherStyleMethod) {
+        uint64_t switcherStyleSel = r_sel("switcherStyle");
+        if (r_is_objc_ptr(settingsCls) && switcherStyleSel) {
+            gASGSwitcherStyleMethod = asg_instance_method(settingsCls, switcherStyleSel);
+        }
+    }
+    if (!gASGOriginalSwitcherStyleImp && r_is_objc_ptr(settingsCls)) {
+        gASGOriginalSwitcherStyleImp = asg_stored_original(settingsCls);
+    }
     if (!gASGSwitcherStyleMethod || !gASGOriginalSwitcherStyleImp) {
         gASGApplied = false;
         return false;
@@ -110,6 +156,7 @@ bool ch_appswitchergrid_stop(void)
            gASGSwitcherStyleMethod, gASGOriginalSwitcherStyleImp, oldImp, ok);
     gASGApplied = false;
     if (ok) {
+        if (r_is_objc_ptr(settingsCls)) asg_store_original(settingsCls, 0);
         ch_logf("[ASG] Stock App Switcher style restored for this SpringBoard session.\n");
     } else {
         ch_logf("[ASG] Restore did not complete; respring will restore stock App Switcher.\n");

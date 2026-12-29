@@ -6466,3 +6466,116 @@ bool stagestrip_apply(int maxSlots)
     destroy_remote_call();
     return ok;
 }
+
+// ---------------------------------------------------------------------------
+// Pullover Lite: host one app scene inside a caller-provided SpringBoard
+// window/view. Unlike the Stage strip this does not use the picker overlay,
+// transition shield, or automatic foreground launch. If the app is not
+// running it is launched suspended and we wait briefly for its scene.
+// ---------------------------------------------------------------------------
+
+static uint64_t gPullHostView = 0;
+static uint64_t gPullHandle = 0;
+static uint64_t gPullScene = 0;
+static char     gPullBid[128] = {0};
+
+void stagestrip_pullover_close(void)
+{
+    if (r_is_objc_ptr(gPullHostView)) {
+        r_msg2_main(gPullHostView, "setHidden:", 1, 0, 0, 0);
+        r_msg2_main(gPullHostView, "removeFromSuperview", 0, 0, 0, 0);
+        stagestrip_cleanup_host_view(gPullHostView);
+    }
+    if (r_is_objc_ptr(gPullScene))
+        stagestrip_invalidate_live_rendering_for_scene(gPullScene);
+    gPullHostView = 0;
+    gPullHandle = 0;
+    gPullScene = 0;
+    gPullBid[0] = '\0';
+    stagestrip_reset_scene_manager_cache();
+}
+
+bool stagestrip_pullover_open(const char *bid, uint64_t parentView,
+                              double x, double y, double w, double h)
+{
+    (void)x; (void)y;
+    if (!bid || !*bid || !r_is_objc_ptr(parentView)) return false;
+    if (w < 80.0) w = 80.0;
+    if (h < 80.0) h = 80.0;
+
+    stagestrip_pullover_close();
+    stagestrip_reset_scene_manager_cache();
+
+    StripScenePick pick;
+    memset(&pick, 0, sizeof(pick));
+    if (!stagestrip_find_live_pick_for_bid(bid, &pick)) {
+        // Launch in the background only. Never fall back to a foreground
+        // launch here: that would cover the current app instead of floating.
+        uint64_t bidStr = r_nsstr_retained(bid);
+        if (!r_is_objc_ptr(bidStr)) return false;
+        uint64_t addr = stagestrip_resolve_launch_addr();
+        uint64_t workerOk = addr
+            ? r_dlsym_call(R_TIMEOUT, "SBSLaunchApplicationWithIdentifier",
+                           bidStr, 1, 0, 0, 0, 0, 0, 0)
+            : 0;
+        bool launched = (workerOk & 0xff) != 0;
+        if (!launched && stagestrip_ensure_open_method() && r_sel("cyanideStageStripOpen:")) {
+            uint64_t mainOk = r_msg2_main(bidStr, "cyanideStageStripOpen:", 1, 0, 0, 0);
+            launched = (mainOk & 0xff) != 0;
+        }
+        r_msg2_main(bidStr, "release", 0, 0, 0, 0);
+        printf("[PULLOVER] launch suspended bid=%s ok=%d\n", bid, launched ? 1 : 0);
+        if (!launched) return false;
+
+        bool found = false;
+        for (int attempt = 0; attempt < 18; attempt++) {
+            usleep(160000);
+            if (stagestrip_find_live_pick_for_bid(bid, &pick)) { found = true; break; }
+        }
+        if (!found) {
+            printf("[PULLOVER] no scene for bid=%s after launch\n", bid);
+            return false;
+        }
+    }
+
+    printf("[PULLOVER] host bid=%s handle=0x%llx scene=0x%llx size=%.0fx%.0f\n",
+           pick.bid, pick.handle, pick.scene, w, h);
+
+    stagestrip_prepare_handle_for_stage(pick.handle, 0, pick.bid);
+    if (r_is_objc_ptr(pick.scene)) {
+        stagestrip_force_external_foreground_scene(pick.scene, pick.handle, pick.bid);
+        stagestrip_set_scene_foreground_via_updater(pick.scene, 0, pick.bid);
+        stagestrip_assert_live_rendering_for_scene(pick.scene, pick.bid);
+    }
+
+    // Prefer SpringBoard's own app scene view controller, which routes touches
+    // into the app process. Fall back to the lighter scene views if needed.
+    uint64_t view = stagestrip_handle_make_view(pick.handle, w, h);
+    if (!r_is_objc_ptr(view))
+        view = stagestrip_make_medusa_scene_view(pick.handle, 0, w, h);
+    if (!r_is_objc_ptr(view))
+        view = stagestrip_make_direct_scene_view(pick.handle, w, h);
+    if (!r_is_objc_ptr(view))
+        view = stagestrip_make_scene_layer_host_view(pick.scene, pick.bid, w, h);
+    if (!r_is_objc_ptr(view)) {
+        printf("[PULLOVER] no scene view for bid=%s\n", pick.bid);
+        return false;
+    }
+
+    stagestrip_send_rect(view, "setFrame:", 0.0, 0.0, w, h);
+    r_msg2_main(view, "setClipsToBounds:", 1, 0, 0, 0);
+    r_msg2_main(view, "setUserInteractionEnabled:", 1, 0, 0, 0);
+    stagestrip_enable_interaction_tree(view, 6);
+    r_msg2_main(parentView, "addSubview:", view, 0, 0, 0);
+    if (!r_last_main_ok()) {
+        printf("[PULLOVER] addSubview failed bid=%s\n", pick.bid);
+        return false;
+    }
+    gPullHostView = view;
+    gPullHandle = pick.handle;
+    gPullScene = pick.scene;
+    strncpy(gPullBid, pick.bid, sizeof(gPullBid) - 1);
+    gPullBid[sizeof(gPullBid) - 1] = '\0';
+    printf("[PULLOVER] attached bid=%s view=0x%llx\n", gPullBid, view);
+    return true;
+}

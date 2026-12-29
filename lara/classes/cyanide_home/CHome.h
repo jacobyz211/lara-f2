@@ -112,6 +112,8 @@ bool ch_tweak_undo_i(int tweak);
 bool ch_pullover_apply(const char *spec, bool leftHanded);
 bool ch_pullover_stop(void);
 void ch_pullover_forget(void);
+void ch_pullover_start_loop(void);
+bool ch_pullover_loop_running(void);
 
 // Axon Lite
 bool ch_axonlite_apply(void);

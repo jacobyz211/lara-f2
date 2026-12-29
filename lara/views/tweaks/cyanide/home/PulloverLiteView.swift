@@ -1,8 +1,8 @@
 //
 //  PulloverLiteView.swift
-//  lara-f2 — Pullover Lite: swipe from a screen edge to pull over a panel
-//  with up to 4 chosen apps. Apps open in the foreground. Left-handed mode
-//  puts the panel on the right edge. No bottom dot.
+//  lara-f2 — Pullover Lite: swipe from a screen edge to pick one of up to
+//  4 apps. The app opens in a small floating window over the current app.
+//  Left-handed mode puts the edge and app list on the right. No bottom dot.
 //
 
 import SwiftUI
@@ -26,7 +26,7 @@ struct PulloverLiteView: View {
     var body: some View {
         List {
             Section(header: HeaderLabel(text: L("Apps"), icon: "square.stack.3d.up"),
-                    footer: Text(L("Choose up to 4 apps. Swipe in from the side edge of the screen to pull over the panel, then tap an app to open it. The thin edge strip sits over that edge, so it can block an edge swipe in apps."))) {
+                    footer: Text(L("Choose up to 4 apps. Swipe in from the side edge, then tap an app to float it over the current app. The thin edge strip sits over that edge, so it can block an edge swipe in apps. While Pullover Lite runs, lara keeps its SpringBoard connection alive in the background. Stop Pullover Lite before force-quitting lara."))) {
                 ForEach(0..<4, id: \.self) { i in
                     Button {
                         editingSlot = PulloverSlot(id: i)
@@ -117,7 +117,13 @@ struct PulloverLiteView: View {
             text.withCString { ch_pullover_apply($0, rightSide) }
         }, completion: { ok in
             running = false
-            status = ok ? L("Pullover Lite installed. Swipe in from the edge.") : L("Install failed. Check the log.")
+            status = ok ? L("Pullover Lite installed. Swipe in from the edge, then pick an app.") : L("Install failed. Check the log.")
+            if ok {
+                ch_pullover_start_loop()
+                mgr.stageStripBackgroundHold = true
+                AudioKeepAlive.shared.start()
+                mgr.logmsg("lifecycle background: Pullover Lite hold active")
+            }
             mgr.logmsg("[PulloverLite] apply ok=\(ok) leftHanded=\(rightSide)")
         })
     }
@@ -129,6 +135,8 @@ struct PulloverLiteView: View {
             ch_pullover_stop()
         }, completion: { ok in
             running = false
+            AudioKeepAlive.shared.stop()
+            mgr.releaseStageStripBackgroundHold()
             status = ok ? L("Stopped.") : L("Stop failed. Respring to clear.")
             mgr.logmsg("[PulloverLite] stop ok=\(ok)")
         })

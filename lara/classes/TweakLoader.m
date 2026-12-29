@@ -276,6 +276,62 @@ bool lara_icon_bounce(bool enabled, double lift) {
     return ok;
 }
 
+// Gravity Lite on iOS 27 was using the snapshot/UIDynamicAnimator path, which
+// hid the real icons and could freeze SpringBoard. Use a light additive layer
+// animation instead: icons dip down and settle back, with no snapshots and no
+// hidden views.
+bool lara_gravity_anim(bool enabled, double magnitude, bool includeDock) {
+    if (enabled && !(magnitude > 0.0 && magnitude < 8.0)) return false;
+    uint64_t key = r_cfstr("laraGravity");
+    uint64_t rotKey = r_cfstr("laraGravityRot");
+    uint64_t pathY = enabled ? r_cfstr("transform.translation.y") : 0;
+    uint64_t pathR = enabled ? r_cfstr("transform.rotation.z") : 0;
+    bool ok = key && rotKey && (!enabled || (pathY && pathR)) &&
+        visitIcons(includeDock, false, ^bool(uint64_t layer, unsigned index, double x) {
+            (void)x;
+            if (!enabled) {
+                return changeAnimation(layer, key, 0) && changeAnimation(layer, rotKey, 0);
+            }
+            unsigned slot = index % 6;
+            double m = fmin(fmax(magnitude, 0.25), 2.0);
+            double drop = 7.0 + 9.0 * m;
+            double duration = 1.05 + (double)(slot % 3) * 0.18;
+            double offset = (double)slot * 0.17;
+            uint64_t numbers = r_class("NSNumber");
+            double zeroValue = 0.0;
+            uint64_t zero = numbers ? r_msg2_main(numbers, "alloc", 0, 0, 0, 0) : 0;
+            if (zero) zero = r_msg2_main_raw(zero, "initWithDouble:", &zeroValue, sizeof(zeroValue),
+                                             NO_ARG, NO_ARG, NO_ARG);
+            uint64_t toY = numbers ? r_msg2_main(numbers, "alloc", 0, 0, 0, 0) : 0;
+            if (toY) toY = r_msg2_main_raw(toY, "initWithDouble:", &drop, sizeof(drop),
+                                           NO_ARG, NO_ARG, NO_ARG);
+            uint64_t toRot = numbers ? r_msg2_main(numbers, "alloc", 0, 0, 0, 0) : 0;
+            double rot = ((slot & 1) ? 1.0 : -1.0) * (0.025 + 0.025 * m);
+            if (toRot) toRot = r_msg2_main_raw(toRot, "initWithDouble:", &rot, sizeof(rot),
+                                               NO_ARG, NO_ARG, NO_ARG);
+            uint64_t yAnim = r_msg2_main(r_class("CABasicAnimation"), "new", 0, 0, 0, 0);
+            uint64_t rAnim = r_msg2_main(r_class("CABasicAnimation"), "new", 0, 0, 0, 0);
+            bool made = yAnim && rAnim && zero && toY && toRot &&
+                configureAnimation(yAnim, pathY, zero, toY, duration, offset, true) &&
+                configureAnimation(rAnim, pathR, zero, toRot, duration, offset, true);
+            if (made) {
+                made = changeAnimation(layer, key, yAnim) &&
+                       changeAnimation(layer, rotKey, rAnim);
+            }
+            if (yAnim) r_release(yAnim);
+            if (rAnim) r_release(rAnim);
+            if (zero) r_release(zero);
+            if (toY) r_release(toY);
+            if (toRot) r_release(toRot);
+            return made;
+        });
+    r_release(pathR);
+    r_release(pathY);
+    r_release(rotKey);
+    r_release(key);
+    return ok;
+}
+
 bool lara_cylinder(bool enabled, double rotation, bool reverse) {
     if (enabled && !(rotation >= 30 && rotation <= 180)) return false;
     uint64_t key = r_cfstr("laraCylinder");

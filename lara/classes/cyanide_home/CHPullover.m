@@ -1,18 +1,29 @@
 //
 //  CHPullover.m
-//  lara-f2 — Pullover Lite: swipe from a screen edge to pull over a panel
-//  with up to 4 chosen apps. Apps open in the foreground. Left-handed mode
-//  puts the panel on the right edge. No bottom dot or handle.
+//  lara-f2 — Pullover Lite: swipe from a screen edge to pick one of up to
+//  4 apps. The chosen app opens in a small floating window hosted by
+//  SpringBoard, so the app behind it stays visible. Left-handed mode puts
+//  the swipe edge and app list on the right. No bottom dot.
 //
-//  Runs in SpringBoard through lara's existing RemoteCall session.
+//  The SpringBoard UI only records the chosen bundle id in a hidden label.
+//  A lara-side background loop reads that label and attaches the app scene
+//  through the existing stage strip helpers.
 //
 
 #import "CHome.h"
 #import "CHInternal.h"
+#import "CHRemote.h"
+#import "../cyanide_status/stagestrip.h"
 #import <UIKit/UIKit.h>
+#import <dispatch/dispatch.h>
 #import <math.h>
 #import <stdio.h>
 #import <string.h>
+
+static volatile int g_ch_pl_loop_run = 0;
+static volatile int g_ch_pl_loop_started = 0;
+static double g_ch_pl_app_x = 0.0, g_ch_pl_app_y = 0.0;
+static double g_ch_pl_app_w = 0.0, g_ch_pl_app_h = 0.0;
 
 static uint64_t ch_pl_make_invocation(uint64_t target, const char *selName,
                                       const void *arg, size_t argSize)
@@ -127,27 +138,153 @@ static uint64_t ch_pl_color(double white, double alpha)
                            NULL, 0, NULL, 0);
 }
 
-static void ch_pl_forget_cached(uint64_t app, const char *keyName)
+static uint64_t ch_pl_get_associated(uint64_t app, const char *keyName)
+{
+    uint64_t key = r_sel(keyName);
+    if (!r_is_objc_ptr(app) || !key) return 0;
+    return r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
+                        app, key, 0, 0, 0, 0, 0, 0);
+}
+
+static void ch_pl_set_associated(uint64_t app, const char *keyName, uint64_t value)
 {
     uint64_t key = r_sel(keyName);
     if (!r_is_objc_ptr(app) || !key) return;
-    uint64_t old = r_dlsym_call(R_TIMEOUT, "objc_getAssociatedObject",
-                                app, key, 0, 0, 0, 0, 0, 0);
-    if (r_is_objc_ptr(old)) {
-        r_msg2_main(old, "setHidden:", 1, 0, 0, 0);
-        r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
-                     app, key, 0, 1, 0, 0, 0, 0);
+    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
+                 app, key, value, 1, 0, 0, 0, 0);
+}
+
+static uint64_t ch_pl_make_command_label(uint64_t app)
+{
+    uint64_t UILabel = r_class("UILabel");
+    uint64_t label = r_is_objc_ptr(UILabel)
+        ? r_msg2_main(r_msg2_main(UILabel, "alloc", 0, 0, 0, 0), "init", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(label)) return 0;
+    r_msg2_main(label, "setHidden:", 1, 0, 0, 0);
+    ch_pl_set_associated(app, "chPulloverCommandLabel", label);
+    return label;
+}
+
+static void ch_pl_set_label_text(uint64_t label, const char *text)
+{
+    if (!r_is_objc_ptr(label) || !text) return;
+    uint64_t str = r_nsstr_retained(text);
+    if (!r_is_objc_ptr(str)) return;
+    r_msg2_main(label, "setText:", str, 0, 0, 0);
+    r_msg2_main(str, "release", 0, 0, 0, 0);
+}
+
+static uint64_t ch_pl_command_invocation(uint64_t label, const char *command)
+{
+    uint64_t str = r_nsstr_retained(command);
+    if (!r_is_objc_ptr(str)) return 0;
+    uint64_t inv = ch_pl_object_invocation(label, "setText:", str);
+    r_msg2_main(str, "release", 0, 0, 0, 0);
+    return inv;
+}
+
+static bool ch_pl_open_floating_app(uint64_t app, const char *bid)
+{
+    uint64_t win = ch_pl_get_associated(app, "chPulloverFloatWindow");
+    uint64_t content = ch_pl_get_associated(app, "chPulloverFloatContent");
+    if (!r_is_objc_ptr(win) || !r_is_objc_ptr(content)) win = 0;
+    if (!r_is_objc_ptr(win)) {
+        // The lara process was restarted and lost the cached window pointers.
+        printf("[PULLOVER] float window missing\n");
+        return false;
     }
+    bool ok = stagestrip_pullover_open(bid, content,
+                                       g_ch_pl_app_x, g_ch_pl_app_y,
+                                       g_ch_pl_app_w, g_ch_pl_app_h);
+    r_msg2_main(win, "setHidden:", ok ? 0 : 1, 0, 0, 0);
+    printf("[PULLOVER] open bid=%s ok=%d\n", bid, ok ? 1 : 0);
+    return ok;
+}
+
+static void ch_pl_close_floating_app(uint64_t app)
+{
+    stagestrip_pullover_close();
+    uint64_t win = ch_pl_get_associated(app, "chPulloverFloatWindow");
+    if (r_is_objc_ptr(win)) r_msg2_main(win, "setHidden:", 1, 0, 0, 0);
+}
+
+// Runs on a background queue in lara. It only polls the hidden SpringBoard
+// label and calls the stage strip helpers when the label changes.
+static void ch_pl_loop_body(void)
+{
+    usleep(350000);
+    while (__atomic_load_n(&g_ch_pl_loop_run, __ATOMIC_SEQ_CST)) {
+        uint64_t UIApplication = r_class("UIApplication");
+        uint64_t app = r_is_objc_ptr(UIApplication)
+            ? r_msg2_main(UIApplication, "sharedApplication", 0, 0, 0, 0) : 0;
+        uint64_t label = r_is_objc_ptr(app)
+            ? ch_pl_get_associated(app, "chPulloverCommandLabel") : 0;
+        char cmd[256] = {0};
+        if (r_is_objc_ptr(label)) {
+            uint64_t text = r_msg2_main(label, "text", 0, 0, 0, 0);
+            if (r_is_objc_ptr(text)) {
+                uint64_t cstr = r_msg2_main(text, "UTF8String", 0, 0, 0, 0);
+                if (cstr) ch_remote_read(cstr, cmd, sizeof(cmd) - 1);
+            }
+        }
+        if (cmd[0]) {
+            // Clear first so a slow open does not repeat on the next tick.
+            ch_pl_set_label_text(label, "");
+            if (strcmp(cmd, "close") == 0) {
+                ch_pl_close_floating_app(app);
+            } else if (strncmp(cmd, "open|", 5) == 0 && cmd[5]) {
+                ch_pl_open_floating_app(app, cmd + 5);
+            } else {
+                printf("[PULLOVER] unknown command\n");
+            }
+        }
+        usleep(120000);
+    }
+    __atomic_store_n(&g_ch_pl_loop_started, 0, __ATOMIC_SEQ_CST);
+}
+
+void ch_pullover_start_loop(void)
+{
+    if (!__sync_bool_compare_and_swap(&g_ch_pl_loop_started, 0, 1)) return;
+    __atomic_store_n(&g_ch_pl_loop_run, 1, __ATOMIC_SEQ_CST);
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        ch_pl_loop_body();
+    });
+    printf("[PULLOVER] command loop started\n");
+}
+
+bool ch_pullover_loop_running(void)
+{
+    return __atomic_load_n(&g_ch_pl_loop_started, __ATOMIC_SEQ_CST) != 0;
+}
+
+static void ch_pl_stop_loop(void)
+{
+    __atomic_store_n(&g_ch_pl_loop_run, 0, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < 220 && __atomic_load_n(&g_ch_pl_loop_started, __ATOMIC_SEQ_CST); i++)
+        usleep(20000);
 }
 
 bool ch_pullover_stop(void)
 {
+    ch_pl_stop_loop();
     uint64_t UIApplication = r_class("UIApplication");
     uint64_t app = r_is_objc_ptr(UIApplication)
         ? r_msg2_main(UIApplication, "sharedApplication", 0, 0, 0, 0) : 0;
     if (!r_is_objc_ptr(app)) return false;
-    ch_pl_forget_cached(app, "chPulloverEdgeWindow");
-    ch_pl_forget_cached(app, "chPulloverPanelWindow");
+
+    ch_pl_close_floating_app(app);
+    const char *keys[] = {
+        "chPulloverEdgeWindow", "chPulloverPanelWindow",
+        "chPulloverFloatWindow", "chPulloverCommandLabel", NULL
+    };
+    for (int i = 0; keys[i]; i++) {
+        uint64_t obj = ch_pl_get_associated(app, keys[i]);
+        if (r_is_objc_ptr(obj)) {
+            r_msg2_main(obj, "setHidden:", 1, 0, 0, 0);
+            ch_pl_set_associated(app, keys[i], 0);
+        }
+    }
     ch_logf("[PULLOVER] stopped\n");
     return true;
 }
@@ -159,49 +296,130 @@ bool ch_pullover_apply(const char *spec, bool leftHanded)
         ? r_msg2_main(UIApplication, "sharedApplication", 0, 0, 0, 0) : 0;
     uint64_t scene = r_is_objc_ptr(app) ? ch_pl_window_scene(app) : 0;
     if (!r_is_objc_ptr(app) || !r_is_objc_ptr(scene)) {
-        ch_logf("[PULLOVER] SpringBoard app/window scene unavailable\n");
+        ch_logf("[PULLOVER] SpringBoard window scene unavailable\n");
         return false;
     }
-    ch_pl_forget_cached(app, "chPulloverEdgeWindow");
-    ch_pl_forget_cached(app, "chPulloverPanelWindow");
+    if (!spec || !*spec) {
+        ch_logf("[PULLOVER] no apps configured\n");
+        return false;
+    }
 
-    CGRect bounds = UIScreen.mainScreen.bounds;
-    double sw = bounds.size.width;
-    double sh = bounds.size.height;
-    if (!isfinite(sw) || sw < 200.0 || sw > 2000.0) sw = 390.0;
-    if (!isfinite(sh) || sh < 200.0 || sh > 3000.0) sh = 844.0;
-
-    // Parse up to 4 apps: each line "bundleId|displayName".
-    char bids[4][160] = {0};
-    char names[4][80] = {0};
-    int count = 0;
-    if (spec && *spec) {
-        char copy[2048];
-        snprintf(copy, sizeof(copy), "%s", spec);
-        char *line = strtok(copy, "\n");
-        while (line && count < 4) {
-            char *bar = strchr(line, '|');
-            if (bar) {
-                *bar = '\0';
-                snprintf(bids[count], sizeof(bids[count]), "%s", line);
-                snprintf(names[count], sizeof(names[count]), "%s", bar + 1);
-            } else {
-                snprintf(bids[count], sizeof(bids[count]), "%s", line);
-                snprintf(names[count], sizeof(names[count]), "%s", line);
-            }
-            if (bids[count][0]) count++;
-            line = strtok(NULL, "\n");
+    // Remove old windows from an earlier apply before building new ones.
+    const char *oldKeys[] = {
+        "chPulloverEdgeWindow", "chPulloverPanelWindow",
+        "chPulloverFloatWindow", "chPulloverCommandLabel", NULL
+    };
+    for (int i = 0; oldKeys[i]; i++) {
+        uint64_t old = ch_pl_get_associated(app, oldKeys[i]);
+        if (r_is_objc_ptr(old)) {
+            r_msg2_main(old, "setHidden:", 1, 0, 0, 0);
+            r_msg2_main(old, "removeFromSuperview", 0, 0, 0, 0);
+            ch_pl_set_associated(app, oldKeys[i], 0);
         }
+    }
+
+    CGRect b = UIScreen.mainScreen.bounds;
+    double sw = isfinite(b.size.width)  && b.size.width  >= 200.0 ? b.size.width  : 390.0;
+    double sh = isfinite(b.size.height) && b.size.height >= 200.0 ? b.size.height : 844.0;
+    bool panelOnRight = leftHanded;
+
+    char bids[4][128] = {{0}};
+    char names[4][128] = {{0}};
+    int count = 0;
+    char copy[1024] = {0};
+    strncpy(copy, spec, sizeof(copy) - 1);
+    for (char *save = NULL, *line = strtok_r(copy, "\n", &save);
+         line && count < 4;
+         line = strtok_r(NULL, "\n", &save)) {
+        char *bar = strchr(line, '|');
+        if (bar) {
+            *bar = '\0';
+            snprintf(bids[count], sizeof(bids[count]), "%s", line);
+            snprintf(names[count], sizeof(names[count]), "%s", bar + 1);
+        } else {
+            snprintf(bids[count], sizeof(bids[count]), "%s", line);
+            snprintf(names[count], sizeof(names[count]), "%s", line);
+        }
+        if (bids[count][0]) count++;
     }
     if (count <= 0) {
         ch_logf("[PULLOVER] no apps configured\n");
         return false;
     }
 
-    bool panelOnRight = leftHanded;
+    uint64_t cmdLabel = ch_pl_make_command_label(app);
+    if (!r_is_objc_ptr(cmdLabel)) {
+        ch_logf("[PULLOVER] command label failed\n");
+        return false;
+    }
 
-    // --- Panel window (hidden until the edge gesture asks for it). ---
-    uint64_t panelWin = ch_pl_make_window(scene, 1000000.0);
+    // --- Floating app window (small; app behind stays visible). ---
+    double fw = sw * 0.82;
+    if (fw > 350.0) fw = 350.0;
+    if (fw < 220.0) fw = fmax(sw - 24.0, 180.0);
+    double fh = sh * 0.62;
+    if (fh < 300.0) fh = fmax(sh * 0.5, 260.0);
+    double fx = panelOnRight ? 10.0 : (sw - fw - 10.0);
+    double fy = fmax(64.0, (sh - fh) / 2.0);
+    g_ch_pl_app_x = fx; g_ch_pl_app_y = fy; g_ch_pl_app_w = fw; g_ch_pl_app_h = fh;
+
+    uint64_t floatWin = ch_pl_make_window(scene, 1000002.0);
+    if (!r_is_objc_ptr(floatWin)) {
+        ch_logf("[PULLOVER] float UIWindow failed\n");
+        return false;
+    }
+    ch_pl_set_frame(floatWin, fx, fy, fw, fh);
+    uint64_t black = ch_pl_color(0.02, 1.0);
+    if (r_is_objc_ptr(black)) r_msg2_main(floatWin, "setBackgroundColor:", black, 0, 0, 0);
+    r_msg2_main(floatWin, "setClipsToBounds:", 1, 0, 0, 0);
+    uint64_t floatLayer = r_msg2_main(floatWin, "layer", 0, 0, 0, 0);
+    if (r_is_objc_ptr(floatLayer)) {
+        ch_pl_send_double(floatLayer, "setCornerRadius:", 22.0);
+        r_msg2_main(floatLayer, "setMasksToBounds:", 1, 0, 0, 0);
+        uint64_t white = ch_pl_color(1.0, 0.25);
+        if (r_is_objc_ptr(white)) {
+            uint64_t cg = r_msg2_main(white, "CGColor", 0, 0, 0, 0);
+            if (r_is_objc_ptr(cg)) r_msg2_main(floatLayer, "setBorderColor:", cg, 0, 0, 0);
+        }
+        ch_pl_send_double(floatLayer, "setBorderWidth:", 1.0);
+    }
+
+    uint64_t content = r_msg2_main(r_class("UIView"), "new", 0, 0, 0, 0);
+    if (!r_is_objc_ptr(content)) {
+        ch_logf("[PULLOVER] float content view failed\n");
+        return false;
+    }
+    ch_pl_set_frame(content, 0.0, 0.0, fw, fh);
+    r_msg2_main(content, "setClipsToBounds:", 1, 0, 0, 0);
+    r_msg2_main(content, "setUserInteractionEnabled:", 1, 0, 0, 0);
+    r_msg2_main(floatWin, "addSubview:", content, 0, 0, 0);
+
+    // Small close button on top of the floating app.
+    uint64_t UIButton = r_class("UIButton");
+    uint64_t closeBtn = r_is_objc_ptr(UIButton)
+        ? r_msg2_main(UIButton, "buttonWithType:", 0, 0, 0, 0) : 0;
+    if (r_is_objc_ptr(closeBtn)) {
+        ch_pl_set_frame(closeBtn, fw - 40.0, 8.0, 32.0, 32.0);
+        uint64_t xObj = r_nsstr_retained("×");
+        if (r_is_objc_ptr(xObj)) {
+            r_msg2_main(closeBtn, "setTitle:forState:", xObj, 0, 0, 0);
+            r_msg2_main(xObj, "release", 0, 0, 0, 0);
+        }
+        uint64_t wcol = ch_pl_color(1.0, 1.0);
+        if (r_is_objc_ptr(wcol)) r_msg2_main(closeBtn, "setTitleColor:forState:", wcol, 0, 0, 0);
+        uint64_t bg = ch_pl_color(0.0, 0.65);
+        if (r_is_objc_ptr(bg)) r_msg2_main(closeBtn, "setBackgroundColor:", bg, 0, 0, 0);
+        r_msg2_main(closeBtn, "setClipsToBounds:", 1, 0, 0, 0);
+        uint64_t cl = r_msg2_main(closeBtn, "layer", 0, 0, 0, 0);
+        if (r_is_objc_ptr(cl)) ch_pl_send_double(cl, "setCornerRadius:", 16.0);
+        uint64_t closeInv = ch_pl_command_invocation(cmdLabel, "close");
+        if (r_is_objc_ptr(closeInv)) ch_pl_add_action(closeBtn, closeInv);
+        r_msg2_main(floatWin, "addSubview:", closeBtn, 0, 0, 0);
+    }
+    r_msg2_main(floatWin, "setHidden:", 1, 0, 0, 0);
+
+    // --- App list panel window (hidden until the edge swipe). ---
+    uint64_t panelWin = ch_pl_make_window(scene, 1000003.0);
     if (!r_is_objc_ptr(panelWin)) {
         ch_logf("[PULLOVER] panel UIWindow failed\n");
         return false;
@@ -209,16 +427,13 @@ bool ch_pullover_apply(const char *spec, bool leftHanded)
     ch_pl_set_frame(panelWin, 0.0, 0.0, sw, sh);
     uint64_t hideInv = ch_pl_bool_invocation(panelWin, "setHidden:", true);
 
-    uint64_t UIButton = r_class("UIButton");
     uint64_t dim = r_is_objc_ptr(UIButton)
         ? r_msg2_main(UIButton, "buttonWithType:", 0, 0, 0, 0) : 0;
     if (r_is_objc_ptr(dim)) {
         ch_pl_set_frame(dim, 0.0, 0.0, sw, sh);
-        uint64_t dimColor = ch_pl_color(0.0, 0.30);
+        uint64_t dimColor = ch_pl_color(0.0, 0.10);
         if (r_is_objc_ptr(dimColor)) r_msg2_main(dim, "setBackgroundColor:", dimColor, 0, 0, 0);
-        r_msg2_main(dim, "addTarget:action:forControlEvents:",
-                    hideInv, r_sel("invoke"), 64, 0);
-        ch_pl_retain_action(dim, hideInv);
+        if (r_is_objc_ptr(hideInv)) ch_pl_add_action(dim, hideInv);
         r_msg2_main(panelWin, "addSubview:", dim, 0, 0, 0);
     }
 
@@ -231,7 +446,6 @@ bool ch_pullover_apply(const char *spec, bool leftHanded)
 
     uint64_t panel = r_msg2_main(r_class("UIView"), "new", 0, 0, 0, 0);
     if (!r_is_objc_ptr(panel)) {
-        r_msg2_main(panelWin, "setHidden:", 1, 0, 0, 0);
         ch_logf("[PULLOVER] panel view failed\n");
         return false;
     }
@@ -245,7 +459,6 @@ bool ch_pullover_apply(const char *spec, bool leftHanded)
         r_msg2_main(panelLayer, "setMasksToBounds:", 1, 0, 0, 0);
     }
 
-    // Small title label.
     uint64_t UILabel = r_class("UILabel");
     uint64_t label = r_is_objc_ptr(UILabel)
         ? r_msg2_main(r_msg2_main(UILabel, "alloc", 0, 0, 0, 0), "init", 0, 0, 0, 0) : 0;
@@ -260,12 +473,6 @@ bool ch_pullover_apply(const char *spec, bool leftHanded)
         if (r_is_objc_ptr(white)) r_msg2_main(label, "setTextColor:", white, 0, 0, 0);
         r_msg2_main(panel, "addSubview:", label, 0, 0, 0);
     }
-
-    uint64_t LSCls = r_class("LSApplicationWorkspace");
-    uint64_t workspace = (r_is_objc_ptr(LSCls) && r_responds_main(LSCls, "defaultWorkspace"))
-        ? r_msg2_main(LSCls, "defaultWorkspace", 0, 0, 0, 0) : 0;
-    bool canOpen = r_is_objc_ptr(workspace) && r_responds_main(workspace, "openApplicationWithBundleID:");
-    if (!canOpen) ch_logf("[PULLOVER] LSApplicationWorkspace open unavailable\n");
 
     for (int i = 0; i < count; i++) {
         uint64_t btn = r_is_objc_ptr(UIButton)
@@ -287,28 +494,20 @@ bool ch_pullover_apply(const char *spec, bool leftHanded)
             ch_pl_send_double(btnLayer, "setCornerRadius:", 14.0);
             r_msg2_main(btnLayer, "setMasksToBounds:", 1, 0, 0, 0);
         }
-        // Tap hides the panel, then opens the app.
         if (r_is_objc_ptr(hideInv)) ch_pl_add_action(btn, hideInv);
-        if (canOpen) {
-            uint64_t bidObj = r_nsstr_retained(bids[i]);
-            if (r_is_objc_ptr(bidObj)) {
-                uint64_t openInv = ch_pl_object_invocation(
-                    workspace, "openApplicationWithBundleID:", bidObj);
-                r_msg2_main(bidObj, "release", 0, 0, 0, 0);
-                if (r_is_objc_ptr(openInv)) ch_pl_add_action(btn, openInv);
-            }
-        }
+        char command[160];
+        snprintf(command, sizeof(command), "open|%s", bids[i]);
+        uint64_t cmdInv = ch_pl_command_invocation(cmdLabel, command);
+        if (r_is_objc_ptr(cmdInv)) ch_pl_add_action(btn, cmdInv);
         r_msg2_main(panel, "addSubview:", btn, 0, 0, 0);
     }
-
     r_msg2_main(panelWin, "addSubview:", panel, 0, 0, 0);
     r_msg2_main(panelWin, "setHidden:", 1, 0, 0, 0);
 
-    // --- Thin edge strip that catches the edge swipe and reveals the panel. ---
+    // --- Thin edge strip that catches the edge swipe and shows the list. ---
     uint64_t edgeWin = ch_pl_make_window(scene, 1000.0);
     if (!r_is_objc_ptr(edgeWin)) {
         ch_logf("[PULLOVER] edge UIWindow failed\n");
-        r_msg2_main(panelWin, "setHidden:", 1, 0, 0, 0);
         return false;
     }
     double edgeW = 16.0;
@@ -341,16 +540,17 @@ bool ch_pullover_apply(const char *spec, bool leftHanded)
     }
 
     r_msg2_main(edgeWin, "setHidden:", 0, 0, 0, 0);
-    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
-                 app, r_sel("chPulloverEdgeWindow"), edgeWin, 1, 0, 0, 0, 0);
-    r_dlsym_call(R_TIMEOUT, "objc_setAssociatedObject",
-                 app, r_sel("chPulloverPanelWindow"), panelWin, 1, 0, 0, 0, 0);
-    ch_logf("[PULLOVER] applied apps=%d side=%s edgeWin=0x%llx panelWin=0x%llx open=%d\n",
-            count, panelOnRight ? "right" : "left", edgeWin, panelWin, canOpen ? 1 : 0);
+    ch_pl_set_associated(app, "chPulloverEdgeWindow", edgeWin);
+    ch_pl_set_associated(app, "chPulloverPanelWindow", panelWin);
+    ch_pl_set_associated(app, "chPulloverFloatWindow", floatWin);
+    ch_pl_set_associated(app, "chPulloverFloatContent", content);
+    ch_logf("[PULLOVER] applied apps=%d side=%s edgeWin=0x%llx panelWin=0x%llx floatWin=0x%llx\n",
+            count, panelOnRight ? "right" : "left", edgeWin, panelWin, floatWin);
     return true;
 }
 
 void ch_pullover_forget(void)
 {
-    /* No cached SpringBoard pointers: state lives in associated objects. */
+    __atomic_store_n(&g_ch_pl_loop_run, 0, __ATOMIC_SEQ_CST);
+    __atomic_store_n(&g_ch_pl_loop_started, 0, __ATOMIC_SEQ_CST);
 }
