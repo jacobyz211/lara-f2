@@ -30,7 +30,7 @@ static uint64_t ch_pl_make_invocation(uint64_t target, const char *selName,
     if (arg && argSize > 0) {
         uint64_t buf = r_dlsym_call(R_TIMEOUT, "malloc", argSize, 0, 0, 0, 0, 0, 0, 0);
         if (buf) {
-            remote_write(buf, arg, argSize);
+            ch_remote_write(buf, arg, argSize);
             r_msg2_main(inv, "setArgument:atIndex:", buf, 2, 0, 0);
             r_free(buf);
         }
