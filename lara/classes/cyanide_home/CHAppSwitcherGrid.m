@@ -57,6 +57,37 @@ static void asg_store_original(uint64_t cls, uint64_t imp)
     r_msg2_main(num, "release", 0, 0, 0, 0);
 }
 
+// Patching switcherStyle changes the multitasking modifier at once, but the
+// switcher's content view controller is only rebuilt when it is asked to.
+// Without this, grid modifier runs with the old deck controller and no app
+// cards are shown.
+static bool asg_refresh_switcher(void)
+{
+    uint64_t appCls = r_class("UIApplication");
+    uint64_t app = r_is_objc_ptr(appCls)
+        ? r_msg2_main(appCls, "sharedApplication", 0, 0, 0, 0) : 0;
+    uint64_t ctrl = (r_is_objc_ptr(app) && r_responds(app, "_switcherController"))
+        ? r_msg2_main(app, "_switcherController", 0, 0, 0, 0) : 0;
+    if (!r_is_objc_ptr(ctrl)) {
+        uint64_t coordCls = r_class("SBMainSwitcherControllerCoordinator");
+        uint64_t coord = r_is_objc_ptr(coordCls)
+            ? r_msg2_main(coordCls, "sharedInstance", 0, 0, 0, 0) : 0;
+        for (int i = 0; i < 2 && !r_is_objc_ptr(ctrl); i++) {
+            const char *sel = i == 0 ? "_defaultSwitcherController" : "_activeDisplaySwitcherController";
+            if (r_is_objc_ptr(coord) && r_responds(coord, sel))
+                ctrl = r_msg2_main(coord, sel, 0, 0, 0, 0);
+        }
+    }
+    if (!r_is_objc_ptr(ctrl) || !r_responds(ctrl, "_updateContentViewControllerIfNeeded")) {
+        ch_logf("[ASG] switcher controller unavailable; style applies on next respring\n");
+        return false;
+    }
+    r_msg2_main(ctrl, "_updateContentViewControllerIfNeeded", 0, 0, 0, 0);
+    bool ok = r_last_main_ok();
+    ch_logf("[ASG] content view controller refresh ctrl=0x%llx ok=%d\n", ctrl, ok ? 1 : 0);
+    return ok;
+}
+
 bool ch_appswitchergrid_apply(void)
 {
     uint64_t settingsCls = r_class("SBAppSwitcherSettings");
@@ -101,6 +132,7 @@ bool ch_appswitchergrid_apply(void)
             if (saved && saved != return2Imp) gASGOriginalSwitcherStyleImp = saved;
             ch_logf("[ASG] Grid App Switcher is already on. savedOriginal=0x%llx\n",
                    gASGOriginalSwitcherStyleImp);
+            asg_refresh_switcher();
             return true;
         }
         gASGOriginalSwitcherStyleImp = saved ? saved : currentImp;
@@ -126,6 +158,7 @@ bool ch_appswitchergrid_apply(void)
            switcherStyleMethod, gASGOriginalSwitcherStyleImp, return2Imp, oldImp);
     ASG_DEBUG_LOG("[ASG][DEBUG] switcherStyle method=0x%llx original=0x%llx grid=0x%llx old=0x%llx\n",
                   switcherStyleMethod, gASGOriginalSwitcherStyleImp, return2Imp, oldImp);
+    asg_refresh_switcher();
     ch_logf("[ASG] Grid App Switcher enabled. Respring restores stock.\n");
     return true;
 }
@@ -157,6 +190,7 @@ bool ch_appswitchergrid_stop(void)
     gASGApplied = false;
     if (ok) {
         if (r_is_objc_ptr(settingsCls)) asg_store_original(settingsCls, 0);
+        asg_refresh_switcher();
         ch_logf("[ASG] Stock App Switcher style restored for this SpringBoard session.\n");
     } else {
         ch_logf("[ASG] Restore did not complete; respring will restore stock App Switcher.\n");
