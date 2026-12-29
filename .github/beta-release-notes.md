@@ -16,7 +16,8 @@
 - Gravity Lite (Tweak Loader): replaced the iOS 27 snapshot / `UIDynamicAnimator` path with a light additive icon-layer dip animation. It no longer snapshots icons, hides the real icons, or runs UIKit dynamics, so it should stop the missing-icons, lag, freeze, and reboot issue. **Not tested on a device.**
 - Cylinder (Tweak Loader): tuned between the old too-strong curve and the 2.0.4.2 no-op curve (`scale >= 0.94`, stronger rotation and perspective). **Not tested on a device.**
 - App Switcher Grid: the stock `switcherStyle` implementation is now saved in SpringBoard memory, so Restore Stock Switcher still works after lara restarts. No change to the grid patch itself; the empty-grid report is not reproduced or fixed here.
-- Version bump to 2.0.4.3 (build 55).
+- RemoteCall customizer Home Screen Grid: fixed the Dock model using the Home Screen row count. That put multiple rows into the Dock and made Dock icons overlap when you changed Home Screen columns/rows. The Dock now keeps its own one row and only takes the new column count.
+- Version bump to 2.0.4.4 (build 56).
 
 ## Still not fixed / not confirmed
 
